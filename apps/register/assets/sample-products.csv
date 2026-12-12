@@ -1,0 +1,13 @@
+Barcode,Product name,Category,Cost ex GST,Sell price,Member price,GST
+9300633603000,Full Cream Milk 2L,Dairy,2.60,3.50,,No
+9310055536000,White Sandwich Bread 650g,Bakery,2.50,4.00,3.80,No
+9300675024235,Cola 1.25L,Drinks,1.60,3.50,3.20,Yes
+9300652000456,Greek Yoghurt 1kg,Dairy,4.10,6.50,,No
+9310088000750,Sparkling Water 750ml,Drinks,0.90,2.80,,Yes
+9300830024375,Pale Ale 24 x 375ml,Liquor,52.00,74.99,69.99,Yes
+9300727750222,Sauvignon Blanc 750ml,Liquor,9.50,16.00,,Yes
+9310015240100,Corn Chips 230g,Snacks,2.10,$4.50,,Yes
+,Rump Steak per kg,Meat,18.00,29.00,,No
+9300000000999,Mystery Item,,3.00,,,Yes
+9300675024235,Cola 1.25L (duplicate row),Drinks,1.60,3.40,,Yes
+9300605000300,Ground Coffee 500g,Pantry,12.00,11.00,,No

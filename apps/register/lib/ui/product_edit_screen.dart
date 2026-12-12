@@ -1,0 +1,195 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../core/money.dart';
+import '../data/product_repository.dart';
+import '../domain/product.dart';
+import 'theme.dart';
+
+/// Add or change one product. Used at the front desk when a delivery brings
+/// a new item: scan the barcode into the first field, type cost and price.
+class ProductEditScreen extends StatefulWidget {
+  const ProductEditScreen({super.key, required this.repo, required this.newId, this.product, this.barcode});
+  final ProductRepository repo;
+  final String Function() newId;
+  final Product? product;
+
+  /// Pre-filled barcode, e.g. an unknown code just scanned at the register.
+  final String? barcode;
+
+  @override
+  State<ProductEditScreen> createState() => _ProductEditScreenState();
+}
+
+class _ProductEditScreenState extends State<ProductEditScreen> {
+  final _form = GlobalKey<FormState>();
+  late final Product? p = widget.product;
+  late final _barcode = TextEditingController(text: p?.barcodes.join(', ') ?? widget.barcode ?? '');
+  late final _name = TextEditingController(text: p?.name ?? '');
+  late final _category = TextEditingController(text: p?.category ?? '');
+  late final _cost = TextEditingController(text: p == null ? '' : _plain(p!.costCents));
+  late final _price = TextEditingController(text: p == null ? '' : _plain(p!.priceCents));
+  late final _member = TextEditingController(
+      text: p?.memberPriceCents == null ? '' : _plain(p!.memberPriceCents!));
+  late bool _gstFree = p?.gstFree ?? false;
+  bool _saving = false;
+  String? _barcodeError;
+
+  static String _plain(int c) => '${c ~/ 100}.${(c % 100).toString().padLeft(2, '0')}';
+
+  @override
+  void dispose() {
+    for (final c in [_barcode, _name, _category, _cost, _price, _member]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  List<String> get _codes => _barcode.text
+      .split(RegExp(r'[,\s]+'))
+      .where((c) => c.isNotEmpty)
+      .toSet()
+      .toList();
+
+  Future<void> _save() async {
+    setState(() => _barcodeError = null);
+    if (!_form.currentState!.validate()) return;
+    setState(() => _saving = true);
+    final id = p?.id ?? widget.newId();
+    for (final code in _codes) {
+      final other = await widget.repo.findByBarcode(code);
+      if (other != null && other.id != id) {
+        setState(() {
+          _saving = false;
+          _barcodeError = 'Barcode $code already belongs to "${other.name}"';
+        });
+        return;
+      }
+    }
+    final product = Product(
+      id: id,
+      name: _name.text.trim(),
+      barcodes: _codes,
+      priceCents: parseDollars(_price.text)!,
+      costCents: parseDollars(_cost.text) ?? 0,
+      memberPriceCents: _member.text.trim().isEmpty ? null : parseDollars(_member.text),
+      gstFree: _gstFree,
+      category: _category.text.trim().isEmpty ? null : _category.text.trim(),
+    );
+    await widget.repo.upsertAll([product]);
+    if (mounted) Navigator.of(context).pop(product);
+  }
+
+  String? _money(String? v, {bool required = false}) {
+    if (v == null || v.trim().isEmpty) return required ? 'Required' : null;
+    return parseDollars(v) == null ? 'Enter an amount like 4.50' : null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final price = parseDollars(_price.text);
+    final cost = parseDollars(_cost.text);
+    final margin = price == null || cost == null
+        ? null
+        : marginBasisPoints(priceCents: price, costCents: cost, gstFree: _gstFree);
+    final below = price != null && cost != null &&
+        isBelowCost(priceCents: price, costCents: cost, gstFree: _gstFree);
+
+    return Scaffold(
+      appBar: AppBar(title: Text(p == null ? 'New product' : 'Edit product')),
+      body: Form(
+        key: _form,
+        onChanged: () => setState(() {}),
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  TextFormField(
+                    key: const Key('edit-barcode'),
+                    controller: _barcode,
+                    autofocus: p == null && widget.barcode == null,
+                    decoration: InputDecoration(
+                      labelText: 'Barcode',
+                      helperText: 'Scan or type. Separate several with commas.',
+                      prefixIcon: const Icon(Icons.qr_code_scanner),
+                      errorText: _barcodeError,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    key: const Key('edit-name'),
+                    controller: _name,
+                    autofocus: widget.barcode != null,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(labelText: 'Product name'),
+                    validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _category,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(labelText: 'Category (optional)'),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Expanded(
+                      child: TextFormField(
+                        key: const Key('edit-cost'),
+                        controller: _cost,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(labelText: 'Cost (ex GST)', prefixText: '\$'),
+                        validator: _money,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextFormField(
+                        key: const Key('edit-price'),
+                        controller: _price,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(labelText: 'Sell price (inc GST)', prefixText: '\$'),
+                        validator: (v) => _money(v, required: true),
+                      ),
+                    ),
+                  ]),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: _member,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(labelText: 'Member price (optional)', prefixText: '\$'),
+                    validator: _money,
+                  ),
+                  SwitchListTile(
+                    key: const Key('edit-gst-free'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('GST-free'),
+                    subtitle: const Text('Basic food such as fresh fruit, bread and milk'),
+                    value: _gstFree,
+                    onChanged: (v) => setState(() => _gstFree = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    margin == null
+                        ? 'Enter cost and sell price to see profit'
+                        : 'Profit ${formatBasisPoints(margin)}${below ? ' · sells below cost' : ''}',
+                    key: const Key('edit-margin'),
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: margin == null ? null : (below ? lossColor : profitColor)),
+                  ),
+                  const SizedBox(height: 24),
+                  FilledButton(
+                    key: const Key('edit-save'),
+                    onPressed: _saving ? null : _save,
+                    child: Text(_saving ? 'Saving…' : 'Save product'),
+                  ),
+                ]),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

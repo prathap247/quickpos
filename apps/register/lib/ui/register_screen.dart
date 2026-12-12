@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
 
 import '../core/money.dart';
 import '../domain/basket.dart';
@@ -10,6 +11,8 @@ import '../receipt/receipt_builder.dart';
 import '../services.dart';
 import 'line_edit_dialog.dart';
 import 'payment_screen.dart';
+import 'product_edit_screen.dart';
+import 'products_screen.dart';
 import 'theme.dart';
 
 /// The selling screen: search or scan on the left, basket on the right.
@@ -79,13 +82,35 @@ class _RegisterScreenState extends State<RegisterScreen> {
             : null);
     if (!mounted) return;
     if (product == null) {
+      final looksLikeBarcode = RegExp(r'^[0-9]{6,14}$').hasMatch(text);
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('No product for "$text"')));
+        ..showSnackBar(SnackBar(
+          content: Text('No product for "$text"'),
+          action: looksLikeBarcode
+              ? SnackBarAction(label: 'Add product', onPressed: () => _addProduct(text))
+              : null,
+        ));
       _queryFocus.requestFocus();
       return;
     }
     _add(product);
+  }
+
+  /// An unknown barcode was scanned: create the product, then sell it.
+  Future<void> _addProduct(String barcode) async {
+    final p = await Navigator.of(context).push<Product>(MaterialPageRoute(
+      builder: (_) => ProductEditScreen(
+        repo: widget.services.products,
+        newId: const Uuid().v7,
+        barcode: barcode,
+      ),
+    ));
+    if (p != null) {
+      _add(p);
+    } else {
+      _queryFocus.requestFocus();
+    }
   }
 
   void _add(Product p) {
@@ -150,6 +175,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
       appBar: AppBar(
         title: const Text('QuickPOS'),
         actions: [
+          IconButton(
+            key: const Key('open-products'),
+            tooltip: 'Products',
+            icon: const Icon(Icons.inventory_2_outlined),
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => ProductsScreen(services: widget.services)));
+              _search(_query.text);
+              _queryFocus.requestFocus();
+            },
+          ),
           Row(children: [
             const Text('Show profit'),
             Switch(
