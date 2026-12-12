@@ -42,6 +42,12 @@ flutter test               # 22 tests: money rules, basket, SQLite repository, s
 flutter run -d <device>    # Android tablet/phone, or: flutter run -d windows / -d linux
 ```
 
+Browser preview (demo data in memory, for reviewing the UI only; SQLite is not used on web):
+
+```bash
+flutter run -d chrome -t lib/main_web_preview.dart
+```
+
 Windows and Linux use SQLite through FFI (`sqflite_common_ffi`). On Linux you need `libsqlite3-dev` installed; on Windows the plugin ships `sqlite3.dll`.
 
 ### API (Node.js + PostgreSQL)

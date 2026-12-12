@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quickpos_register/data/database.dart';
 import 'package:quickpos_register/data/demo_catalogue.dart';
-import 'package:quickpos_register/data/product_repository.dart';
+import 'package:quickpos_register/data/sqlite_product_repository.dart';
 
 void main() {
   late SqliteProductRepository repo;
