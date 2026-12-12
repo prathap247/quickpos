@@ -1,0 +1,124 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' as mobile;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// Local SQLite database for the register. The register keeps its own copy
+/// of the catalogue and saves every sale here first, so it keeps selling
+/// when the internet drops. Shapes mirror the API's PostgreSQL schema.
+class LocalDb {
+  static const version = 2;
+
+  /// Ordered migrations. Never edit one that has shipped; add a new entry.
+  static const List<List<String>> migrations = [
+    [
+      '''CREATE TABLE products (
+           id TEXT PRIMARY KEY,
+           name TEXT NOT NULL,
+           price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
+           cost_cents INTEGER NOT NULL CHECK (cost_cents >= 0),
+           member_price_cents INTEGER CHECK (member_price_cents >= 0),
+           gst_free INTEGER NOT NULL DEFAULT 0,
+           category TEXT,
+           active INTEGER NOT NULL DEFAULT 1,
+           updated_at TEXT NOT NULL
+         )''',
+      'CREATE INDEX products_name ON products(name COLLATE NOCASE)',
+      '''CREATE TABLE barcodes (
+           code TEXT PRIMARY KEY,
+           product_id TEXT NOT NULL REFERENCES products(id)
+         )''',
+      'CREATE INDEX barcodes_product ON barcodes(product_id)',
+      // Sales and the outbox are created now so the schema matches the
+      // API from day one; M2 fills them in.
+      '''CREATE TABLE sales (
+           id TEXT PRIMARY KEY,
+           status TEXT NOT NULL,
+           total_cents INTEGER NOT NULL,
+           gst_cents INTEGER NOT NULL,
+           rounding_cents INTEGER NOT NULL DEFAULT 0,
+           created_at TEXT NOT NULL
+         )''',
+      '''CREATE TABLE sale_lines (
+           id TEXT PRIMARY KEY,
+           sale_id TEXT NOT NULL REFERENCES sales(id),
+           product_id TEXT NOT NULL,
+           name TEXT NOT NULL,
+           quantity INTEGER NOT NULL,
+           unit_price_cents INTEGER NOT NULL,
+           shelf_price_cents INTEGER NOT NULL,
+           cost_cents INTEGER NOT NULL,
+           gst_free INTEGER NOT NULL
+         )''',
+      '''CREATE TABLE outbox (
+           seq INTEGER PRIMARY KEY AUTOINCREMENT,
+           kind TEXT NOT NULL,
+           payload TEXT NOT NULL,
+           created_at TEXT NOT NULL,
+           sent_at TEXT
+         )''',
+    ],
+    // v2 (M2): cash sales. Payments, receipt numbers and register settings.
+    [
+      'ALTER TABLE sales ADD COLUMN number INTEGER',
+      'ALTER TABLE sales ADD COLUMN register_id TEXT',
+      'ALTER TABLE sales ADD COLUMN shift_id TEXT',
+      'CREATE INDEX sales_created ON sales(created_at)',
+      'CREATE INDEX sale_lines_sale ON sale_lines(sale_id)',
+      '''CREATE TABLE payments (
+           id TEXT PRIMARY KEY,
+           sale_id TEXT NOT NULL REFERENCES sales(id),
+           tender TEXT NOT NULL,
+           amount_cents INTEGER NOT NULL,
+           tendered_cents INTEGER,
+           change_cents INTEGER NOT NULL DEFAULT 0,
+           in_drawer INTEGER NOT NULL,
+           reference TEXT
+         )''',
+      'CREATE INDEX payments_sale ON payments(sale_id)',
+      '''CREATE TABLE settings (
+           key TEXT PRIMARY KEY,
+           value TEXT NOT NULL
+         )''',
+    ],
+  ];
+
+  static Future<void> _migrate(Database db, int from, int to) async {
+    for (var v = from; v < to; v++) {
+      final batch = db.batch();
+      for (final sql in migrations[v]) {
+        batch.execute(sql);
+      }
+      await batch.commit(noResult: true);
+    }
+  }
+
+  static final _options = OpenDatabaseOptions(
+    version: version,
+    onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+    onCreate: (db, v) => _migrate(db, 0, v),
+    onUpgrade: (db, from, to) => _migrate(db, from, to),
+  );
+
+  /// Opens the on-device database. Android/iOS use the platform plugin;
+  /// Windows and Linux use the FFI build of SQLite.
+  static Future<Database> open({String name = 'quickpos.db'}) async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      final dir = await mobile.getDatabasesPath();
+      return mobile.databaseFactory
+          .openDatabase(p.join(dir, name), options: _options);
+    }
+    sqfliteFfiInit();
+    final dir = await databaseFactoryFfi.getDatabasesPath();
+    return databaseFactoryFfi.openDatabase(p.join(dir, name),
+        options: _options);
+  }
+
+  /// In-memory database for tests.
+  static Future<Database> openInMemory() {
+    sqfliteFfiInit();
+    return databaseFactoryFfiNoIsolate
+        .openDatabase(inMemoryDatabasePath, options: _options);
+  }
+}

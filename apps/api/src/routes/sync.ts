@@ -1,0 +1,109 @@
+import type { FastifyPluginAsync } from 'fastify';
+import type pg from 'pg';
+import { z } from 'zod';
+import { gstIncluded } from '../core/money.js';
+import { storeId } from './store.js';
+
+const int = z.number().int();
+
+const SaleLine = z.object({
+  id: z.string().min(1).max(64),
+  productId: z.string().min(1).max(64),
+  name: z.string().min(1).max(200),
+  quantity: int.refine((q) => q !== 0, 'quantity must not be 0'),
+  unitPriceCents: int.min(0),
+  shelfPriceCents: int.min(0),
+  costCents: int.min(0),
+  gstFree: z.boolean(),
+});
+
+const Payment = z.object({
+  id: z.string().min(1).max(64),
+  tender: z.enum(['cash', 'card', 'transfer', 'ubereats', 'doordash']),
+  amountCents: int,
+  reference: z.string().max(200).nullish(),
+});
+
+export const SaleInput = z.object({
+  id: z.string().min(1).max(64),
+  registerId: z.string().min(1).max(64),
+  shiftId: z.string().max(64).nullish(),
+  status: z.enum(['completed', 'voided', 'refund']),
+  createdAt: z.iso.datetime({ offset: true }),
+  roundingCents: int.min(-2).max(2).default(0),
+  lines: z.array(SaleLine).min(1).max(500),
+  payments: z.array(Payment).max(10).default([]),
+});
+export type SaleInput = z.infer<typeof SaleInput>;
+
+/** Totals are recomputed on the server from the lines, never trusted. */
+export function saleTotals(s: SaleInput) {
+  const total = s.lines.reduce((a, l) => a + l.unitPriceCents * l.quantity, 0);
+  const taxable = s.lines.filter((l) => !l.gstFree).reduce((a, l) => a + l.unitPriceCents * l.quantity, 0);
+  return { totalCents: total, gstCents: gstIncluded(taxable) };
+}
+
+export const syncRoutes =
+  (pool: pg.Pool): FastifyPluginAsync =>
+  async (app) => {
+    /**
+     * POST /v1/sync/sales — the register's outbox pushes sales here.
+     * Idempotent on sale id: a retry of a sale already received is reported
+     * as a duplicate and changes nothing.
+     */
+    app.post('/sync/sales', async (req, reply) => {
+      const store = storeId(req, reply);
+      if (!store) return;
+      const body = z.object({ sales: z.array(SaleInput).min(1).max(200) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: z.prettifyError(body.error) });
+
+      const accepted: string[] = [];
+      const duplicates: string[] = [];
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`INSERT INTO stores (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`, [store]);
+        for (const s of body.data.sales) {
+          const t = saleTotals(s);
+          const ins = await client.query(
+            `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING`,
+            [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt],
+          );
+          if (ins.rowCount === 0) {
+            duplicates.push(s.id);
+            continue;
+          }
+          for (const l of s.lines) {
+            await client.query(
+              `INSERT INTO sale_lines (id, sale_id, product_id, name, quantity, unit_price_cents, shelf_price_cents, cost_cents, gst_free)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+              [l.id, s.id, l.productId, l.name, l.quantity, l.unitPriceCents, l.shelfPriceCents, l.costCents, l.gstFree],
+            );
+            if (s.status !== 'voided') {
+              // Stock moves only for products this store knows about.
+              await client.query(
+                `INSERT INTO stock_movements (store_id, product_id, quantity, reason, ref_id)
+                 SELECT $1, id, $3, $4, $5 FROM products WHERE id = $2 AND store_id = $1`,
+                [store, l.productId, -l.quantity, s.status === 'refund' ? 'refund' : 'sale', s.id],
+              );
+            }
+          }
+          for (const p of s.payments) {
+            await client.query(
+              `INSERT INTO payments (id, sale_id, tender, amount_cents, in_drawer, reference) VALUES ($1,$2,$3,$4,$5,$6)`,
+              [p.id, s.id, p.tender, p.amountCents, p.tender === 'cash', p.reference ?? null],
+            );
+          }
+          accepted.push(s.id);
+        }
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+      return { accepted, duplicates };
+    });
+  };

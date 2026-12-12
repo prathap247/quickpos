@@ -1,0 +1,110 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:quickpos_register/core/cash.dart';
+import 'package:quickpos_register/data/database.dart';
+import 'package:quickpos_register/data/sqlite_sale_repository.dart';
+import 'package:quickpos_register/domain/basket.dart';
+import 'package:quickpos_register/domain/checkout.dart';
+import 'package:quickpos_register/domain/product.dart';
+import 'package:quickpos_register/domain/store.dart';
+import 'package:quickpos_register/receipt/receipt_builder.dart';
+
+const cola = Product(id: 'cola', name: 'Cola 1.25L', priceCents: 352, costCents: 160);
+const milk = Product(id: 'milk', name: 'Milk 2L', priceCents: 350, costCents: 260, gstFree: true);
+
+Checkout checkout() {
+  var n = 0;
+  return Checkout(
+    registerId: 'reg-1',
+    newId: () => 'id-${++n}',
+    clock: () => DateTime(2026, 12, 12, 9, 30),
+  );
+}
+
+void main() {
+  test('cash due rounds to 5c and keeps the rounding', () {
+    final d = CashDue(702);
+    expect(d.dueCents, 700);
+    expect(d.roundingCents, -2);
+    expect(d.changeFor(1000), 300);
+    expect(d.changeFor(695), isNull);
+  });
+
+  test('quick tenders are the next round notes', () {
+    expect(quickTenders(700), [1000, 2000, 5000, 10000]);
+    expect(quickTenders(1000), [1500, 2000, 5000, 10000]);
+  });
+
+  test('cash sale snapshots lines and pays the rounded amount', () {
+    final b = Basket()..add(cola)..add(milk)..add(cola);
+    final s = checkout().cashSale(b, tenderedCents: 2000, number: 7);
+    expect(s.totalCents, 1054);
+    expect(s.roundingCents, 1);
+    expect(s.paidCents, 1055);
+    expect(s.changeCents, 945);
+    expect(s.gstCents, 64);
+    expect(s.lines.first.quantity, 2);
+    final json = s.toSyncJson();
+    expect(json['registerId'], 'reg-1');
+    expect(json['createdAt'], startsWith('2026-12-12T09:30:00.000'));
+    expect((json['payments'] as List).single, containsPair('amountCents', 1055));
+  });
+
+  test('not enough cash is refused', () {
+    final b = Basket()..add(cola);
+    expect(() => checkout().cashSale(b, tenderedCents: 300, number: 1), throwsArgumentError);
+  });
+
+  test('receipt is a tax invoice with GST and GST-free marks', () {
+    final b = Basket()..add(cola)..add(milk)..add(cola);
+    final s = checkout().cashSale(b, tenderedCents: 2000, number: 7);
+    final text = const ReceiptBuilder(demoStore).build(s).lines.join('\n');
+    expect(text, contains('TAX INVOICE'));
+    expect(text, contains('ABN 12 345 678 901'));
+    expect(text, contains('Sale 000007'));
+    expect(text, contains('Milk 2L *'));
+    expect(text, contains('2 x \$3.52'));
+    expect(text, matches(RegExp(r'GST included +\$0\.64')));
+    expect(text, matches(RegExp(r'Change +\$9\.45')));
+    expect(text, contains('* GST-free item'));
+    for (final line in text.split('\n')) {
+      expect(line.length, lessThanOrEqualTo(42), reason: line);
+    }
+  });
+
+  test('SQLite saves sale, lines, payment and outbox once', () async {
+    final db = await LocalDb.openInMemory();
+    final repo = SqliteSaleRepository(db);
+    expect(await repo.nextNumber(), 1);
+    final b = Basket()..add(cola)..add(milk);
+    final s = checkout().cashSale(b, tenderedCents: 1000, number: await repo.nextNumber());
+    await repo.save(s);
+    await repo.save(s); // retry is harmless
+    expect(await repo.nextNumber(), 2);
+    expect(await repo.pendingSyncCount(), 1);
+    expect((await db.query('sale_lines')).length, 2);
+    final pay = (await db.query('payments')).single;
+    expect(pay['tendered_cents'], 1000);
+    expect(pay['change_cents'], 300);
+    expect((await repo.recent()).single.totalCents, 702);
+  });
+
+  test('register id is made once and kept', () async {
+    final db = await LocalDb.openInMemory();
+    var n = 0;
+    final a = await SqliteSaleRepository.registerId(db, () => 'r${++n}');
+    final b = await SqliteSaleRepository.registerId(db, () => 'r${++n}');
+    expect(a, b);
+  });
+
+  test('sync payload matches the shared example the API test posts', () {
+    final b = Basket()..add(cola)..add(milk)..add(cola);
+    final json = checkout().cashSale(b, tenderedCents: 2000, number: 7).toSyncJson()
+      ..['createdAt'] = '2026-12-12T09:30:00.000+11:00'; // machine time zone varies
+    final example = jsonDecode(
+        File('../../packages/core-spec/sync-sale.example.json').readAsStringSync());
+    expect(jsonDecode(jsonEncode(json)), example);
+  });
+}

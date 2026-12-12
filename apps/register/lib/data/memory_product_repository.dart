@@ -1,0 +1,50 @@
+import '../domain/product.dart';
+import 'product_repository.dart';
+
+/// Catalogue held in memory. Used by the web preview (no SQLite there)
+/// and by widget tests.
+class MemoryProductRepository implements ProductRepository {
+  MemoryProductRepository([Iterable<Product> items = const []]) {
+    upsertAllSync(items);
+  }
+
+  final _items = <String, Product>{};
+
+  void upsertAllSync(Iterable<Product> products) {
+    for (final p in products) {
+      _items[p.id] = p;
+    }
+  }
+
+  List<Product> get _sorted => _items.values.toList()
+    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+  @override
+  Future<Product?> findByBarcode(String code) async {
+    final c = code.trim();
+    for (final p in _items.values) {
+      if (p.barcodes.contains(c)) return p;
+    }
+    return null;
+  }
+
+  @override
+  Future<List<Product>> search(String query, {int limit = 60}) async {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return _sorted.take(limit).toList();
+    final words = q.split(RegExp(r'\s+'));
+    return _sorted
+        .where((p) =>
+            words.every((w) => p.name.toLowerCase().contains(w)) ||
+            p.barcodes.any((b) => b.startsWith(q)))
+        .take(limit)
+        .toList();
+  }
+
+  @override
+  Future<void> upsertAll(Iterable<Product> products) async =>
+      upsertAllSync(products);
+
+  @override
+  Future<int> count() async => _items.length;
+}

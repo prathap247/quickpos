@@ -1,0 +1,143 @@
+import 'dart:convert';
+
+import 'basket.dart';
+
+/// Payment types. Only cash works in M2; card, transfer and delivery
+/// platforms arrive with M4.
+enum Tender { cash, card, transfer, ubereats, doordash }
+
+class SalePayment {
+  const SalePayment({
+    required this.id,
+    required this.tender,
+    required this.amountCents,
+    this.tenderedCents,
+    this.changeCents = 0,
+    this.reference,
+  });
+
+  final String id;
+  final Tender tender;
+
+  /// Amount applied to the sale (for cash, the rounded amount due).
+  final int amountCents;
+
+  /// Cash physically handed over, and change given back.
+  final int? tenderedCents;
+  final int changeCents;
+  final String? reference;
+
+  bool get inDrawer => tender == Tender.cash;
+}
+
+class SaleLineRecord {
+  const SaleLineRecord({
+    required this.id,
+    required this.productId,
+    required this.name,
+    required this.quantity,
+    required this.unitPriceCents,
+    required this.shelfPriceCents,
+    required this.costCents,
+    required this.gstFree,
+  });
+
+  factory SaleLineRecord.fromBasket(String id, BasketLine l) => SaleLineRecord(
+        id: id,
+        productId: l.productId,
+        name: l.name,
+        quantity: l.quantity,
+        unitPriceCents: l.unitPriceCents,
+        shelfPriceCents: l.shelfPriceCents,
+        costCents: l.costCents,
+        gstFree: l.gstFree,
+      );
+
+  final String id;
+  final String productId;
+  final String name;
+  final int quantity;
+  final int unitPriceCents;
+  final int shelfPriceCents;
+  final int costCents;
+  final bool gstFree;
+
+  int get totalCents => unitPriceCents * quantity;
+}
+
+/// A finished sale, as saved on the register and sent to the API.
+/// Nothing in it changes after it is saved; refunds are new sales.
+class CompletedSale {
+  const CompletedSale({
+    required this.id,
+    required this.number,
+    required this.registerId,
+    required this.createdAt,
+    required this.lines,
+    required this.payments,
+    required this.totalCents,
+    required this.gstCents,
+    required this.roundingCents,
+    this.shiftId,
+  });
+
+  final String id;
+
+  /// Short receipt number, counting up per register.
+  final int number;
+  final String registerId;
+  final String? shiftId;
+  final DateTime createdAt;
+  final List<SaleLineRecord> lines;
+  final List<SalePayment> payments;
+  final int totalCents;
+  final int gstCents;
+  final int roundingCents;
+
+  int get paidCents => totalCents + roundingCents;
+  int get changeCents => payments.fold(0, (s, p) => s + p.changeCents);
+
+  /// The shape POST /v1/sync/sales expects (apps/api/src/routes/sync.ts).
+  Map<String, Object?> toSyncJson() => {
+        'id': id,
+        'registerId': registerId,
+        'shiftId': shiftId,
+        'status': 'completed',
+        'createdAt': _isoWithOffset(createdAt),
+        'roundingCents': roundingCents,
+        'lines': [
+          for (final l in lines)
+            {
+              'id': l.id,
+              'productId': l.productId,
+              'name': l.name,
+              'quantity': l.quantity,
+              'unitPriceCents': l.unitPriceCents,
+              'shelfPriceCents': l.shelfPriceCents,
+              'costCents': l.costCents,
+              'gstFree': l.gstFree,
+            }
+        ],
+        'payments': [
+          for (final p in payments)
+            {
+              'id': p.id,
+              'tender': p.tender.name,
+              'amountCents': p.amountCents,
+              'reference': p.reference,
+            }
+        ],
+      };
+
+  String toSyncPayload() => jsonEncode(toSyncJson());
+
+  static String _isoWithOffset(DateTime t) {
+    final local = t.toLocal();
+    final off = local.timeZoneOffset;
+    final sign = off.isNegative ? '-' : '+';
+    String two(int n) => n.abs().toString().padLeft(2, '0');
+    final base = local.toIso8601String().split('.').first;
+    final ms = local.millisecond.toString().padLeft(3, '0');
+    return '$base.$ms$sign${two(off.inHours)}:${two(off.inMinutes % 60)}';
+  }
+}

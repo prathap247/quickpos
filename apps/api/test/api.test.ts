@@ -1,0 +1,101 @@
+import { after, before, describe, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import type { FastifyInstance } from 'fastify';
+import type pg from 'pg';
+import { buildApp } from '../src/app.ts';
+import { createPool } from '../src/db/pool.ts';
+import { migrate } from '../src/db/migrate.ts';
+
+// Needs a throwaway PostgreSQL: TEST_DATABASE_URL. Skipped when unset.
+const url = process.env.TEST_DATABASE_URL;
+
+describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }, () => {
+  let pool: pg.Pool;
+  let app: FastifyInstance;
+  const h = { 'x-store-id': 'store-test' };
+
+  before(async () => {
+    pool = createPool(url);
+    await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
+    await migrate(pool);
+    app = buildApp({ pool, logger: false });
+  });
+  after(async () => {
+    await app?.close();
+    await pool?.end();
+  });
+
+  const cola = { id: 'p-cola', name: 'Cola 1.25L', priceCents: 350, costCents: 160, barcodes: ['9300675024235'] };
+
+  test('health', async () => {
+    const r = await app.inject({ url: '/health' });
+    assert.equal(r.statusCode, 200);
+  });
+
+  test('requires a store', async () => {
+    const r = await app.inject({ url: '/v1/products' });
+    assert.equal(r.statusCode, 400);
+  });
+
+  test('rejects non-integer cents', async () => {
+    const r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ ...cola, priceCents: 3.5 }] } });
+    assert.equal(r.statusCode, 400);
+  });
+
+  test('upsert, barcode lookup and changes-since pull', async () => {
+    let r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [cola] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ url: '/v1/products/barcode/9300675024235', headers: h });
+    assert.equal(r.json().name, 'Cola 1.25L');
+    assert.equal(r.json().priceCents, 350);
+
+    r = await app.inject({ url: '/v1/products', headers: h });
+    const { cursor, products } = r.json();
+    assert.equal(products.length, 1);
+
+    r = await app.inject({ url: `/v1/products?since=${encodeURIComponent(cursor)}`, headers: h });
+    assert.equal(r.json().products.length, 0);
+
+    await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ ...cola, priceCents: 399 }] } });
+    r = await app.inject({ url: `/v1/products?since=${encodeURIComponent(cursor)}`, headers: h });
+    assert.equal(r.json().products[0].priceCents, 399);
+  });
+
+  test('another store cannot see or overwrite products', async () => {
+    let r = await app.inject({ url: '/v1/products/barcode/9300675024235', headers: { 'x-store-id': 'other' } });
+    assert.equal(r.statusCode, 404);
+    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: { 'x-store-id': 'other' }, payload: { products: [cola] } });
+    assert.equal(r.statusCode, 409);
+  });
+
+  test('sale sync is idempotent and totals are recomputed', async () => {
+    const sale = {
+      id: '0193c0de-0000-7000-8000-000000000001',
+      registerId: 'reg-1',
+      status: 'completed',
+      createdAt: '2026-12-12T10:00:00+11:00',
+      lines: [{ id: 'l1', productId: 'p-cola', name: 'Cola', quantity: 2, unitPriceCents: 352, shelfPriceCents: 399, costCents: 160, gstFree: false }],
+      payments: [{ id: 'pay1', tender: 'cash', amountCents: 705 }],
+      roundingCents: 1,
+    };
+    let r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });
+    assert.deepEqual(r.json(), { accepted: [sale.id], duplicates: [] });
+    r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });
+    assert.deepEqual(r.json(), { accepted: [], duplicates: [sale.id] });
+
+    const s = (await pool.query('SELECT total_cents, gst_cents FROM sales WHERE id = $1', [sale.id])).rows[0];
+    assert.deepEqual(s, { total_cents: 704, gst_cents: 64 });
+    const stock = (await pool.query(`SELECT sum(quantity)::int AS q FROM stock_movements WHERE product_id = 'p-cola'`)).rows[0];
+    assert.equal(stock.q, -2);
+  });
+
+  test('accepts the register\'s sale payload (shared example)', async () => {
+    const sale = JSON.parse(readFileSync(new URL('../../../packages/core-spec/sync-sale.example.json', import.meta.url), 'utf8'));
+    const r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.deepEqual(r.json().accepted, [sale.id]);
+    const s = (await pool.query('SELECT total_cents, gst_cents, rounding_cents FROM sales WHERE id = $1', [sale.id])).rows[0];
+    assert.deepEqual(s, { total_cents: 1054, gst_cents: 64, rounding_cents: 1 });
+  });
+});
