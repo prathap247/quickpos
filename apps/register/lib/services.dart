@@ -1,5 +1,8 @@
+import 'package:uuid/uuid.dart';
+
 import 'data/product_repository.dart';
 import 'data/sale_repository.dart';
+import 'data/staff_repository.dart';
 import 'domain/checkout.dart';
 import 'domain/store.dart';
 import 'hardware/hardware.dart';
@@ -12,12 +15,30 @@ class RegisterServices {
     required this.sales,
     required this.checkout,
     required this.hardware,
+    this.staff,
+    this.shifts,
     this.store = demoStore,
-  });
+    this.demoHints = false,
+    String Function()? newId,
+    DateTime Function()? clock,
+  })  : newId = newId ?? const Uuid().v7,
+        clock = clock ?? DateTime.now;
 
   final ProductRepository products;
   final SaleRepository sales;
   final Checkout checkout;
   final HardwareKit hardware;
+
+  /// Staff PIN login and shifts. Without them the app opens straight on
+  /// the register (some widget tests do this).
+  final StaffRepository? staff;
+  final ShiftRepository? shifts;
   final StoreInfo store;
+
+  /// Shows the demo PINs on the login screen (browser preview only).
+  final bool demoHints;
+  final String Function() newId;
+  final DateTime Function() clock;
+
+  String get registerId => checkout.registerId;
 }

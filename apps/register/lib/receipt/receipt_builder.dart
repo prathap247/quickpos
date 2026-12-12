@@ -71,6 +71,8 @@ class ReceiptBuilder {
     return ReceiptDocument(out);
   }
 
+  static String date(DateTime t) => _date(t);
+
   static String _date(DateTime t) {
     final l = t.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');

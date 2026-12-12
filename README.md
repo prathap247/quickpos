@@ -15,7 +15,7 @@ The register keeps selling when the internet drops. Every amount of money is an 
 
 Planned: `apps/backoffice` (owner web app) from M1 part 2.
 
-## Status: M1 first slice and M2 cash sale
+## Status: M1 catalogue, M2 cash sale, M3 staff and shifts
 
 Working now in the register:
 
@@ -42,7 +42,17 @@ Products (inventory icon in the register's top bar):
 - Scanning an unknown barcode at the register offers **Add product**, then puts the new item straight in the basket (front desk deliveries).
 - **Import** from CSV or Excel (.xlsx): columns are matched from the header (APN/EAN/barcode, description/name, cost, sell/RRP, member, GST, category) and can be changed. Every row is checked first: missing or bad prices and duplicate barcodes are skipped; no cost, no barcode, or selling below cost are warnings. Existing barcodes update the product. Nothing is saved until you press Import. A sample file is at `apps/register/assets/sample-products.csv` and in the app under "Try the sample file".
 
-Not yet: card and other tenders (M4), shifts (M3), CSV import, sending the outbox to the API (M5), store details from settings (a demo store is used).
+M3 staff and shifts:
+
+- The register opens on a **PIN pad** (4 to 6 digits, on screen or keyboard). PINs are stored only as salted SHA-256 hashes, and each PIN must be unique.
+- Roles: cashier, manager, owner. A new register starts with one Owner, PIN `1234`; the login screen warns until it is changed. The phone preview has demo staff: Sam 1111 (cashier), Alex 2222 (manager), Owner 1234.
+- **Start shift**: count the float in the drawer by denomination. One open shift per register; every sale is tagged with the shift.
+- The staff name in the top bar opens **Lock** (keeps the shift and basket for the same person), **End shift** and, for managers and owners, **Staff**.
+- If someone else's shift is open, a cashier is asked to wait; a manager or owner can end that shift.
+- **End shift**: count the drawer blind first, then see opening float + cash from sales = expected, counted, and Over, Short or Balanced, with a note. Closing saves the shift, queues it for the API and prints a shift report.
+- **Staff** screen: managers add cashiers and reset their PINs; the owner manages everyone. Staff can be set to not log in.
+
+Not yet: card and other tenders (M4), sending the outbox to the API (M5), store details from settings (a demo store is used).
 
 ## Previews on your phone
 
@@ -87,7 +97,7 @@ TEST_DATABASE_URL=postgres://... npm test  # uses and WIPES that database
 
 `npm run dev` and `npm run migrate` read `apps/api/.env` if it exists.
 
-Endpoints (all need an `x-store-id` header until auth lands in M3):
+Endpoints (all need an `x-store-id` header until API auth lands):
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -131,7 +141,7 @@ More detail in [docs/architecture.md](docs/architecture.md).
 | --- | --- |
 | **M1 Catalogue** | ✅ product list, scan/search, basket with cost/sell/profit, add/edit products, CSV/Excel import. Next: register pulls products from the API |
 | M2 Register core | ✅ cash payment with denominations 5c to $100, receipt, save sale + outbox. Next: park/recall |
-| M3 Staff and shifts | PIN login, roles, clock in/out, till count at clock out |
+| M3 Staff and shifts | ✅ PIN login, roles, clock in/out with float count, blind till count and shift report. Next: auto-lock, manager PIN for overrides, API login |
 | M4 Payments | Linkly card terminal adapter with manual-confirm on lost connection, transfer, Uber Eats/DoorDash tenders |
 | M5 Sync and reports | Outbox push, daily sales, settlement and day lock |
 | M6–M8 | Stock control, offers and member pricing (never below cost), history, returns, polish |
