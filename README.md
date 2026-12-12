@@ -10,12 +10,12 @@ The register keeps selling when the internet drops. Every amount of money is an 
 | --- | --- |
 | `apps/register` | Flutter register app. Android first, Windows and Linux builds kept working. Local SQLite. |
 | `apps/api` | Node.js + TypeScript API (Fastify) over PostgreSQL. Catalogue, changes-since pull, idempotent sales sync. |
-| `packages/core-spec` | Shared money test cases (GST, 5c cash rounding, margin, below cost) run by both apps. |
+| `packages/core-spec` | Shared money test cases run by both apps, and an example sale payload that the register produces and the API accepts. |
 | `docs/architecture.md` | How the parts fit together and the rules the code follows. |
 
 Planned: `apps/backoffice` (owner web app) from M1 part 2.
 
-## Status: milestone M1, first slice
+## Status: M1 first slice and M2 cash sale
 
 Working now in the register:
 
@@ -27,7 +27,15 @@ Working now in the register:
 - A "Show profit" switch hides cost figures when a customer can see the screen.
 - A demo catalogue seeds the local database on first run.
 
-Not yet: payments (the Pay button is disabled), receipts, shifts, CSV import, sync from the register. See the build order below.
+M2 cash sale:
+
+- Pay opens the cash screen: tap the notes and coins handed over ($100 down to 5c), Undo or Clear, or use Exact cash and quick note buttons ($10, $20, $50).
+- Cash due is the total rounded to 5c; the rounding is stored as its own amount. Change due shows as soon as enough is tendered.
+- Complete sale saves the sale, its lines, the payment (tendered and change) and an outbox row in one SQLite transaction. Ids are UUID v7 made on the register.
+- The receipt is laid out as a tax invoice (store name, ABN, date, items, GST-free marks, GST included, rounding, cash and change), sent to the printer interface, and the drawer is opened. A printer fault never loses a saved sale.
+- The change screen shows the receipt and a Next customer button that clears the basket.
+
+Not yet: card and other tenders (M4), shifts (M3), CSV import, sending the outbox to the API (M5), store details from settings (a demo store is used).
 
 ## Setup
 
@@ -38,7 +46,7 @@ Needs Flutter stable (tested with 3.50, Dart 3.14).
 ```bash
 cd apps/register
 flutter pub get
-flutter test               # 22 tests: money rules, basket, SQLite repository, screens
+flutter test               # money rules, basket, cash sale, receipt, SQLite, screens
 flutter run -d <device>    # Android tablet/phone, or: flutter run -d windows / -d linux
 ```
 
@@ -109,7 +117,7 @@ More detail in [docs/architecture.md](docs/architecture.md).
 | Milestone | Scope |
 | --- | --- |
 | **M1 Catalogue** | ✅ register product list, scan/search, basket with cost/sell/profit. Next: CSV/Excel import, back office product screens, register pulls from API |
-| M2 Register core | Cash payment with denominations 5c to $100, receipt, park/recall, save sale + outbox in one SQLite transaction |
+| M2 Register core | ✅ cash payment with denominations 5c to $100, receipt, save sale + outbox. Next: park/recall |
 | M3 Staff and shifts | PIN login, roles, clock in/out, till count at clock out |
 | M4 Payments | Linkly card terminal adapter with manual-confirm on lost connection, transfer, Uber Eats/DoorDash tenders |
 | M5 Sync and reports | Outbox push, daily sales, settlement and day lock |

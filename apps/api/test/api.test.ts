@@ -1,4 +1,5 @@
 import { after, before, describe, test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
@@ -87,5 +88,14 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual(s, { total_cents: 704, gst_cents: 64 });
     const stock = (await pool.query(`SELECT sum(quantity)::int AS q FROM stock_movements WHERE product_id = 'p-cola'`)).rows[0];
     assert.equal(stock.q, -2);
+  });
+
+  test('accepts the register\'s sale payload (shared example)', async () => {
+    const sale = JSON.parse(readFileSync(new URL('../../../packages/core-spec/sync-sale.example.json', import.meta.url), 'utf8'));
+    const r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.deepEqual(r.json().accepted, [sale.id]);
+    const s = (await pool.query('SELECT total_cents, gst_cents, rounding_cents FROM sales WHERE id = $1', [sale.id])).rows[0];
+    assert.deepEqual(s, { total_cents: 1054, gst_cents: 64, rounding_cents: 1 });
   });
 });
