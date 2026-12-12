@@ -1,0 +1,89 @@
+name: Preview
+
+# Builds the register as a web app for every pull request and publishes it to
+# Cloudflare Pages, then comments the link on the PR so it can be opened on a
+# phone. Uses in-memory demo data (lib/main_web_preview.dart).
+#
+# One-time setup (repo Settings > Secrets and variables > Actions):
+#   CLOUDFLARE_API_TOKEN   token with "Cloudflare Pages: Edit" permission
+#   CLOUDFLARE_ACCOUNT_ID  from the Cloudflare dashboard sidebar
+# Without them this workflow skips the deploy and says so.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: preview-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PROJECT: quickpos-register
+
+jobs:
+  web-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build web preview
+        working-directory: apps/register
+        run: |
+          flutter pub get
+          flutter build web --release -t lib/main_web_preview.dart --no-web-resources-cdn
+
+      - name: Check Cloudflare secrets
+        id: cf
+        env:
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ]; then echo "ok=true" >> "$GITHUB_OUTPUT";
+          else echo "::notice::Cloudflare secrets not set; skipping preview deploy."; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Branch name for the preview
+        id: branch
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then echo "name=pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT";
+          else echo "name=main" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Create Pages project if missing
+        if: steps.cf.outputs.ok == 'true'
+        uses: cloudflare/wrangler-action@v4
+        continue-on-error: true
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages project create ${{ env.PROJECT }} --production-branch=main
+
+      - name: Deploy
+        if: steps.cf.outputs.ok == 'true'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy apps/register/build/web --project-name=${{ env.PROJECT }} --branch=${{ steps.branch.outputs.name }}
+
+      - name: Comment link on the PR
+        if: steps.cf.outputs.ok == 'true' && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          URL: https://${{ steps.branch.outputs.name }}.${{ env.PROJECT }}.pages.dev
+        with:
+          script: |
+            const marker = '<!-- quickpos-preview -->';
+            const body = `${marker}\n📱 **Register preview** for this PR: ${process.env.URL}\n\nDemo data only. Updated on every push (commit ${context.sha.slice(0, 7)}).`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const mine = comments.find(c => c.body?.includes(marker));
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body });
