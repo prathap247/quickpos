@@ -13,6 +13,8 @@ import 'line_edit_dialog.dart';
 import 'payment_screen.dart';
 import 'product_edit_screen.dart';
 import 'products_screen.dart';
+import 'shift_gate.dart';
+import 'staff_screen.dart';
 import 'theme.dart';
 
 /// The selling screen: search or scan on the left, basket on the right.
@@ -22,11 +24,15 @@ class RegisterScreen extends StatefulWidget {
     super.key,
     required this.services,
     this.basket,
+    this.session,
   });
 
   final RegisterServices services;
   /// Injected in tests; the screen makes its own otherwise.
   final Basket? basket;
+
+  /// Who is selling and their shift. Null in some widget tests.
+  final RegisterSession? session;
 
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
@@ -146,7 +152,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
           totalCents: _basket.totalCents,
           onComplete: (tendered) async {
             final s = svc.checkout.cashSale(_basket,
-                tenderedCents: tendered, number: await svc.sales.nextNumber());
+                tenderedCents: tendered,
+                number: await svc.sales.nextNumber(),
+                shiftId: widget.session?.shift.id);
             await svc.sales.save(s);
             final receipt = ReceiptBuilder(svc.store).build(s);
             // A printer or drawer fault must never lose a saved sale.
@@ -169,6 +177,43 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _queryFocus.requestFocus();
   }
 
+  Widget _staffMenu(RegisterSession session) {
+    final staffRepo = widget.services.staff;
+    return PopupMenuButton<String>(
+      key: const Key('staff-menu'),
+      tooltip: 'Shift',
+      onSelected: (v) async {
+        switch (v) {
+          case 'lock':
+            session.onLock();
+          case 'end':
+            session.onEndShift();
+          case 'staff':
+            await Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => StaffScreen(repo: staffRepo!, me: session.staff, newId: widget.services.newId)));
+            _queryFocus.requestFocus();
+        }
+      },
+      itemBuilder: (_) => [
+        const PopupMenuItem(value: 'lock', key: Key('menu-lock'), child: ListTile(leading: Icon(Icons.lock_outline), title: Text('Lock'))),
+        if (staffRepo != null && session.staff.role.canManage)
+          const PopupMenuItem(value: 'staff', key: Key('menu-staff'), child: ListTile(leading: Icon(Icons.group_outlined), title: Text('Staff'))),
+        const PopupMenuItem(value: 'end', key: Key('menu-end-shift'), child: ListTile(leading: Icon(Icons.logout), title: Text('End shift'))),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.account_circle_outlined),
+          const SizedBox(width: 4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 96),
+            child: Text(session.staff.name, overflow: TextOverflow.ellipsis),
+          ),
+        ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -186,8 +231,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
               _queryFocus.requestFocus();
             },
           ),
+          if (widget.session != null) _staffMenu(widget.session!),
           Row(children: [
-            const Text('Show profit'),
+            // Phones have no room for the label; the switch keeps its tooltip.
+            if (MediaQuery.sizeOf(context).width >= 600) const Text('Show profit'),
             Switch(
               key: const Key('show-profit'),
               value: _showProfit,
@@ -324,11 +371,17 @@ class _ProductTile extends StatelessWidget {
               const Spacer(),
               Row(children: [
                 Text(formatCents(p.priceCents), style: t.titleMedium),
-                const Spacer(),
+                const SizedBox(width: 6),
                 if (showProfit)
-                  Text(formatBasisPoints(m),
-                      style: t.labelMedium?.copyWith(
-                          color: (m ?? 0) < 0 ? lossColor : profitColor)),
+                  Expanded(
+                    child: Text(formatBasisPoints(m),
+                        textAlign: TextAlign.end,
+                        maxLines: 1,
+                        overflow: TextOverflow.fade,
+                        softWrap: false,
+                        style: t.labelMedium?.copyWith(
+                            color: (m ?? 0) < 0 ? lossColor : profitColor)),
+                  ),
               ]),
             ],
           ),

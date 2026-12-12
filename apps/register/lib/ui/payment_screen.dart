@@ -185,7 +185,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                 padding: EdgeInsets.zero,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(notes ? 8 : 40)),
               ),
-              child: Text(v < 100 ? '${v}c' : '\$${v ~/ 100}',
+              child: Text(denominationLabel(v),
                   style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
             ),
           ),

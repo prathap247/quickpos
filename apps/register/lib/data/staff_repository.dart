@@ -1,0 +1,167 @@
+import 'dart:convert';
+
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../domain/shift.dart';
+import '../domain/staff.dart';
+import 'sale_repository.dart';
+
+abstract class StaffRepository {
+  Future<List<Staff>> all();
+  Future<void> save(Staff staff);
+
+  /// The active staff member with this PIN, if any.
+  Future<Staff?> byPin(String pin) async {
+    for (final s in await all()) {
+      if (s.active && s.checkPin(pin)) return s;
+    }
+    return null;
+  }
+
+  /// True if another active staff member already uses this PIN.
+  Future<bool> pinTaken(String pin, {String? exceptId}) async {
+    for (final s in await all()) {
+      if (s.active && s.id != exceptId && s.checkPin(pin)) return true;
+    }
+    return false;
+  }
+}
+
+abstract class ShiftRepository {
+  Future<Shift?> openOn(String registerId);
+  Future<void> open(Shift shift);
+  Future<void> close(Shift closed);
+  Future<ShiftTotals> totals(String shiftId);
+}
+
+class MemoryStaffRepository extends StaffRepository {
+  MemoryStaffRepository([Iterable<Staff> staff = const []]) : _staff = {for (final s in staff) s.id: s};
+  final Map<String, Staff> _staff;
+  @override
+  Future<List<Staff>> all() async => _staff.values.toList()..sort((a, b) => a.name.compareTo(b.name));
+  @override
+  Future<void> save(Staff staff) async => _staff[staff.id] = staff;
+}
+
+class MemoryShiftRepository implements ShiftRepository {
+  MemoryShiftRepository(this.sales);
+  final MemorySaleRepository sales;
+  final shifts = <String, Shift>{};
+  final outbox = <String>[];
+
+  @override
+  Future<Shift?> openOn(String registerId) async =>
+      shifts.values.where((s) => s.isOpen && s.registerId == registerId).firstOrNull;
+  @override
+  Future<void> open(Shift shift) async => shifts[shift.id] = shift;
+  @override
+  Future<void> close(Shift closed) async {
+    shifts[closed.id] = closed;
+    outbox.add(jsonEncode(closed.toSyncJson()));
+  }
+
+  @override
+  Future<ShiftTotals> totals(String shiftId) async {
+    final mine = sales.sales.where((s) => s.shiftId == shiftId);
+    return ShiftTotals(
+      saleCount: mine.length,
+      salesCents: mine.fold(0, (t, s) => t + s.totalCents),
+      cashCents: mine.expand((s) => s.payments).where((p) => p.inDrawer).fold(0, (t, p) => t + p.amountCents),
+    );
+  }
+}
+
+class SqliteStaffRepository extends StaffRepository {
+  SqliteStaffRepository(this._db);
+  final Database _db;
+
+  @override
+  Future<List<Staff>> all() async => [
+        for (final r in await _db.query('staff', orderBy: 'name COLLATE NOCASE'))
+          Staff(
+            id: r['id'] as String,
+            name: r['name'] as String,
+            role: StaffRole.values.byName(r['role'] as String),
+            pinSalt: r['pin_salt'] as String,
+            pinHash: r['pin_hash'] as String,
+            active: (r['active'] as int) == 1,
+          )
+      ];
+
+  @override
+  Future<void> save(Staff s) => _db.insert(
+        'staff',
+        {'id': s.id, 'name': s.name, 'role': s.role.name, 'pin_salt': s.pinSalt, 'pin_hash': s.pinHash, 'active': s.active ? 1 : 0},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+}
+
+class SqliteShiftRepository implements ShiftRepository {
+  SqliteShiftRepository(this._db);
+  final Database _db;
+
+  Shift _fromRow(Map<String, Object?> r) => Shift(
+        id: r['id'] as String,
+        staffId: r['staff_id'] as String,
+        staffName: r['staff_name'] as String,
+        registerId: r['register_id'] as String,
+        openedAt: DateTime.parse(r['opened_at'] as String),
+        opening: CashCount.fromJson(r['opening_counts'] as String?),
+        closedAt: r['closed_at'] == null ? null : DateTime.parse(r['closed_at'] as String),
+        closing: r['closing_counts'] == null ? null : CashCount.fromJson(r['closing_counts'] as String),
+        expectedCents: r['expected_cents'] as int?,
+        note: r['note'] as String?,
+      );
+
+  @override
+  Future<Shift?> openOn(String registerId) async {
+    final r = await _db.query('shifts',
+        where: 'register_id = ? AND closed_at IS NULL', whereArgs: [registerId], orderBy: 'opened_at DESC', limit: 1);
+    return r.isEmpty ? null : _fromRow(r.first);
+  }
+
+  @override
+  Future<void> open(Shift s) => _db.insert('shifts', {
+        'id': s.id,
+        'staff_id': s.staffId,
+        'staff_name': s.staffName,
+        'register_id': s.registerId,
+        'opened_at': s.openedAt.toUtc().toIso8601String(),
+        'opening_counts': s.opening.toJson(),
+        'float_cents': s.floatCents,
+      });
+
+  @override
+  Future<void> close(Shift s) => _db.transaction((txn) async {
+        await txn.update(
+          'shifts',
+          {
+            'closed_at': s.closedAt!.toUtc().toIso8601String(),
+            'closing_counts': s.closing!.toJson(),
+            'counted_cents': s.countedCents,
+            'expected_cents': s.expectedCents,
+            'note': s.note,
+          },
+          where: 'id = ?',
+          whereArgs: [s.id],
+        );
+        await txn.insert('outbox', {
+          'kind': 'shift',
+          'payload': jsonEncode(s.toSyncJson()),
+          'created_at': s.closedAt!.toUtc().toIso8601String(),
+        });
+      });
+
+  @override
+  Future<ShiftTotals> totals(String shiftId) async {
+    final s = (await _db.rawQuery(
+            'SELECT COUNT(*) AS n, COALESCE(SUM(total_cents), 0) AS t FROM sales WHERE shift_id = ?', [shiftId]))
+        .first;
+    final c = (await _db.rawQuery(
+            '''SELECT COALESCE(SUM(p.amount_cents), 0) AS c FROM payments p
+               JOIN sales s ON s.id = p.sale_id WHERE s.shift_id = ? AND p.in_drawer = 1''',
+            [shiftId]))
+        .first;
+    return ShiftTotals(saleCount: s['n'] as int, salesCents: s['t'] as int, cashCents: c['c'] as int);
+  }
+}

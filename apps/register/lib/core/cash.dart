@@ -31,3 +31,6 @@ List<int> quickTenders(int dueCents) {
   }
   return out.toList()..sort();
 }
+
+/// "5c", "50c", "$2", "$100".
+String denominationLabel(int cents) => cents < 100 ? '${cents}c' : '\$${cents ~/ 100}';
