@@ -35,6 +35,13 @@ M2 cash sale:
 - The receipt is laid out as a tax invoice (store name, ABN, date, items, GST-free marks, GST included, rounding, cash and change), sent to the printer interface, and the drawer is opened. A printer fault never loses a saved sale.
 - The change screen shows the receipt and a Next customer button that clears the basket.
 
+Products (inventory icon in the register's top bar):
+
+- Product list with search, profit % and cost for each item.
+- Add or edit a product: barcode (scan into the field; several allowed), name, category, cost ex GST, sell price inc GST, member price, GST-free. Profit shows live; a barcode already used by another product is refused.
+- Scanning an unknown barcode at the register offers **Add product**, then puts the new item straight in the basket (front desk deliveries).
+- **Import** from CSV or Excel (.xlsx): columns are matched from the header (APN/EAN/barcode, description/name, cost, sell/RRP, member, GST, category) and can be changed. Every row is checked first: missing or bad prices and duplicate barcodes are skipped; no cost, no barcode, or selling below cost are warnings. Existing barcodes update the product. Nothing is saved until you press Import. A sample file is at `apps/register/assets/sample-products.csv` and in the app under "Try the sample file".
+
 Not yet: card and other tenders (M4), shifts (M3), CSV import, sending the outbox to the API (M5), store details from settings (a demo store is used).
 
 ## Setup
@@ -116,7 +123,7 @@ More detail in [docs/architecture.md](docs/architecture.md).
 
 | Milestone | Scope |
 | --- | --- |
-| **M1 Catalogue** | ✅ register product list, scan/search, basket with cost/sell/profit. Next: CSV/Excel import, back office product screens, register pulls from API |
+| **M1 Catalogue** | ✅ product list, scan/search, basket with cost/sell/profit, add/edit products, CSV/Excel import. Next: register pulls products from the API |
 | M2 Register core | ✅ cash payment with denominations 5c to $100, receipt, save sale + outbox. Next: park/recall |
 | M3 Staff and shifts | PIN login, roles, clock in/out, till count at clock out |
 | M4 Payments | Linkly card terminal adapter with manual-confirm on lost connection, transfer, Uber Eats/DoorDash tenders |

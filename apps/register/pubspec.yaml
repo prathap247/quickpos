@@ -7,6 +7,9 @@ environment:
   sdk: ^3.14.3
 
 dependencies:
+  csv: ^8.1.0
+  excel: ^4.0.6
+  file_picker: ^13.6.1
   flutter:
     sdk: flutter
   material_ui: ^1.1.0
@@ -22,3 +25,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/sample-products.csv
