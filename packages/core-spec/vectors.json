@@ -1,0 +1,39 @@
+{
+  "_comment": "Shared test cases for money rules. Both the Flutter register (Dart) and the API (TypeScript) run these, so the two implementations cannot drift apart. All amounts are integer cents.",
+  "gstIncluded": [
+    { "priceCents": 1100, "expected": 100 },
+    { "priceCents": 1000, "expected": 91 },
+    { "priceCents": 499, "expected": 45 },
+    { "priceCents": 5, "expected": 0 },
+    { "priceCents": 6, "expected": 1 },
+    { "priceCents": 0, "expected": 0 },
+    { "priceCents": 8250, "expected": 750 }
+  ],
+  "cashRounding": [
+    { "cents": 1000, "expected": 1000 },
+    { "cents": 1001, "expected": 1000 },
+    { "cents": 1002, "expected": 1000 },
+    { "cents": 1003, "expected": 1005 },
+    { "cents": 1004, "expected": 1005 },
+    { "cents": 1005, "expected": 1005 },
+    { "cents": 1006, "expected": 1005 },
+    { "cents": 1007, "expected": 1005 },
+    { "cents": 1008, "expected": 1010 },
+    { "cents": 1009, "expected": 1010 },
+    { "cents": -1003, "expected": -1005 },
+    { "cents": -1007, "expected": -1005 }
+  ],
+  "marginPercent": [
+    { "_note": "GST item: $11.00 inc GST is $10.00 ex GST; cost $6.00 ex GST gives 40% margin", "priceCents": 1100, "costCents": 600, "gstFree": false, "expectedBasisPoints": 4000 },
+    { "priceCents": 400, "costCents": 300, "gstFree": true, "expectedBasisPoints": 2500 },
+    { "priceCents": 1100, "costCents": 1100, "gstFree": false, "expectedBasisPoints": -1000 },
+    { "priceCents": 0, "costCents": 100, "gstFree": true, "expectedBasisPoints": null },
+    { "priceCents": 333, "costCents": 200, "gstFree": true, "expectedBasisPoints": 3994 }
+  ],
+  "belowCost": [
+    { "priceCents": 660, "costCents": 600, "gstFree": false, "expected": false },
+    { "priceCents": 659, "costCents": 600, "gstFree": false, "expected": true },
+    { "priceCents": 300, "costCents": 300, "gstFree": true, "expected": false },
+    { "priceCents": 299, "costCents": 300, "gstFree": true, "expected": true }
+  ]
+}

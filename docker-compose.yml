@@ -1,0 +1,12 @@
+# Local PostgreSQL for the API. `docker compose up -d`
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: quickpos
+      POSTGRES_PASSWORD: quickpos
+      POSTGRES_DB: quickpos
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+volumes:
+  pgdata:
