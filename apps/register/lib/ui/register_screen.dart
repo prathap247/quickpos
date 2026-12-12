@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/money.dart';
-import '../data/product_repository.dart';
 import '../domain/basket.dart';
 import '../domain/product.dart';
-import '../hardware/hardware.dart';
+import '../domain/sale.dart';
+import '../receipt/receipt_builder.dart';
+import '../services.dart';
 import 'line_edit_dialog.dart';
+import 'payment_screen.dart';
 import 'theme.dart';
 
 /// The selling screen: search or scan on the left, basket on the right.
@@ -15,13 +17,11 @@ import 'theme.dart';
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({
     super.key,
-    required this.products,
-    required this.hardware,
+    required this.services,
     this.basket,
   });
 
-  final ProductRepository products;
-  final HardwareKit hardware;
+  final RegisterServices services;
   /// Injected in tests; the screen makes its own otherwise.
   final Basket? basket;
 
@@ -42,7 +42,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   void initState() {
     super.initState();
-    _scanSub = widget.hardware.scanner.scans.listen(_handleCode);
+    _scanSub = widget.services.hardware.scanner.scans.listen(_handleCode);
     _search('');
   }
 
@@ -58,7 +58,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Future<void> _search(String q) async {
     final seq = ++_searchSeq;
-    final r = await widget.products.search(q);
+    final r = await widget.services.products.search(q);
     if (mounted && seq == _searchSeq) setState(() => _results = r);
   }
 
@@ -72,7 +72,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Future<void> _handleCode(String code) async {
     final text = code.trim();
     if (text.isEmpty) return;
-    final byBarcode = await widget.products.findByBarcode(text);
+    final byBarcode = await widget.services.products.findByBarcode(text);
     final product = byBarcode ??
         (_results.length == 1 && _query.text.trim() == text
             ? _results.first
@@ -111,6 +111,39 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _queryFocus.requestFocus();
   }
 
+  Future<void> _pay() async {
+    if (_basket.isEmpty) return;
+    final svc = widget.services;
+    final sale = await Navigator.of(context).push<CompletedSale>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => PaymentScreen(
+          totalCents: _basket.totalCents,
+          onComplete: (tendered) async {
+            final s = svc.checkout.cashSale(_basket,
+                tenderedCents: tendered, number: await svc.sales.nextNumber());
+            await svc.sales.save(s);
+            final receipt = ReceiptBuilder(svc.store).build(s);
+            // A printer or drawer fault must never lose a saved sale.
+            try {
+              await svc.hardware.drawer.open();
+              await svc.hardware.printer.print(receipt);
+            } catch (e) {
+              debugPrint('hardware: $e');
+            }
+            return (s, receipt);
+          },
+        ),
+      ),
+    );
+    if (sale != null) {
+      _basket.clear();
+      _query.clear();
+      _search('');
+    }
+    _queryFocus.requestFocus();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -143,6 +176,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           listenable: _basket,
           builder: (_, _) => _BasketPane(
             basket: _basket,
+            onPay: _pay,
             showProfit: _showProfit,
             onTapLine: _editLine,
           ),
@@ -270,8 +304,12 @@ class _ProductTile extends StatelessWidget {
 
 class _BasketPane extends StatelessWidget {
   const _BasketPane(
-      {required this.basket, required this.showProfit, required this.onTapLine});
+      {required this.basket,
+      required this.showProfit,
+      required this.onTapLine,
+      required this.onPay});
   final Basket basket;
+  final VoidCallback onPay;
   final bool showProfit;
   final ValueChanged<BasketLine> onTapLine;
 
@@ -329,8 +367,9 @@ class _BasketPane extends StatelessWidget {
             Expanded(
               flex: 2,
               child: FilledButton(
-                // Payments arrive in M2 (cash) and M4 (card terminal).
-                onPressed: null,
+                key: const Key('pay'),
+                // Cash now; card terminal, transfer and delivery tenders in M4.
+                onPressed: basket.isEmpty ? null : onPay,
                 child: Text('Pay ${formatCents(basket.totalCents)}'),
               ),
             ),
@@ -345,9 +384,14 @@ class _BasketPane extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(children: [
-        Text(left, style: s),
-        const Spacer(),
-        Text(right, style: s?.copyWith(color: color)),
+        Flexible(child: Text(left, style: s, overflow: TextOverflow.ellipsis)),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(right,
+              textAlign: TextAlign.end,
+              overflow: TextOverflow.ellipsis,
+              style: s?.copyWith(color: color)),
+        ),
       ]),
     );
   }

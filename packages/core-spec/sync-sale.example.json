@@ -1,0 +1,38 @@
+{
+  "id": "id-1",
+  "registerId": "reg-1",
+  "shiftId": null,
+  "status": "completed",
+  "createdAt": "2026-12-12T09:30:00.000+11:00",
+  "roundingCents": 1,
+  "lines": [
+    {
+      "id": "id-2",
+      "productId": "cola",
+      "name": "Cola 1.25L",
+      "quantity": 2,
+      "unitPriceCents": 352,
+      "shelfPriceCents": 352,
+      "costCents": 160,
+      "gstFree": false
+    },
+    {
+      "id": "id-3",
+      "productId": "milk",
+      "name": "Milk 2L",
+      "quantity": 1,
+      "unitPriceCents": 350,
+      "shelfPriceCents": 350,
+      "costCents": 260,
+      "gstFree": true
+    }
+  ],
+  "payments": [
+    {
+      "id": "id-4",
+      "tender": "cash",
+      "amountCents": 1055,
+      "reference": null
+    }
+  ]
+}
