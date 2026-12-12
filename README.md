@@ -44,6 +44,12 @@ Products (inventory icon in the register's top bar):
 
 Not yet: card and other tenders (M4), shifts (M3), CSV import, sending the outbox to the API (M5), store details from settings (a demo store is used).
 
+## Previews on your phone
+
+Every pull request builds the register as a web app and publishes it to Cloudflare Pages. A comment on the PR links to it, for example `https://pr-3.quickpos-register.pages.dev`. Main is at `https://main.quickpos-register.pages.dev`. The preview uses in-memory demo data.
+
+One-time setup: create a free Cloudflare account, make an API token with **Cloudflare Pages: Edit**, and add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository secrets. Until then the preview job builds but skips the deploy.
+
 ## Setup
 
 ### Register app (Flutter)
