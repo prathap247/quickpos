@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { authRoutes, deviceAuth } from './auth/routes.js';
+import { ownerRoutes } from './owner/routes.js';
 import { productRoutes } from './routes/products.js';
 import { syncRoutes } from './routes/sync.js';
 
@@ -29,6 +30,7 @@ export function buildApp({ pool, logger = true, trustProxy = false }: AppDeps): 
     return { ok: true };
   });
 
+  app.register(ownerRoutes(pool));
   app.register(authRoutes(pool), { prefix: '/v1' });
   app.register(
     async (api) => {

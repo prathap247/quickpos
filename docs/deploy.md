@@ -30,6 +30,7 @@ Health check: `GET /health` returns `{"ok":true}` when the server and database a
 5. **Connect a till:** on the register, tap the cloud icon, enter the server address, the owner's email and password, and a name for the till. The till gets its own key; the password is not saved on it.
 
 Free plans can pause when idle, so the first sync after a quiet spell may take a few seconds. The register does not wait for it.
+6. **See sales:** open `https://<your-address>/owner` on any phone or computer and sign in with the owner's email and password.
 
 ## 2. Go-live on Azure (Australia East, Sydney)
 

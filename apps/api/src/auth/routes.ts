@@ -12,7 +12,7 @@ declare module 'fastify' {
 }
 
 /** Failed logins per email and per address: at most 5 in 15 minutes. */
-class LoginLimiter {
+export class LoginLimiter {
   private hits = new Map<string, number[]>();
   constructor(private max = 5, private windowMs = 15 * 60_000) {}
   blocked(keys: string[], now = Date.now()): boolean {
@@ -27,7 +27,7 @@ class LoginLimiter {
 }
 
 // A fixed hash so a wrong email costs the same time as a wrong password.
-const DUMMY_HASH = 'scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+export const DUMMY_HASH = 'scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 export const authRoutes =
   (pool: pg.Pool): FastifyPluginAsync =>
