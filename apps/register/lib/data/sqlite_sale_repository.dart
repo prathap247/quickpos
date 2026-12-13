@@ -12,10 +12,11 @@ class SqliteSaleRepository implements SaleRepository {
         final created = sale.createdAt.toUtc().toIso8601String();
         final inserted = await txn.rawInsert(
           '''INSERT OR IGNORE INTO sales (id, status, total_cents, gst_cents,
-               rounding_cents, created_at, number, register_id, shift_id)
-             VALUES (?, 'completed', ?, ?, ?, ?, ?, ?, ?)''',
-          [sale.id, sale.totalCents, sale.gstCents, sale.roundingCents, created,
-            sale.number, sale.registerId, sale.shiftId],
+               rounding_cents, created_at, number, register_id, shift_id,
+               original_sale_id, approved_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+          [sale.id, sale.status.name, sale.totalCents, sale.gstCents, sale.roundingCents, created,
+            sale.number, sale.registerId, sale.shiftId, sale.originalSaleId, sale.approvedBy],
         );
         if (inserted == 0) return; // already saved
         final b = txn.batch();
@@ -26,6 +27,7 @@ class SqliteSaleRepository implements SaleRepository {
             'unit_price_cents': l.unitPriceCents,
             'shelf_price_cents': l.shelfPriceCents,
             'cost_cents': l.costCents, 'gst_free': l.gstFree ? 1 : 0,
+            'original_line_id': l.originalLineId,
           });
         }
         for (final p in sale.payments) {
@@ -52,15 +54,80 @@ class SqliteSaleRepository implements SaleRepository {
   }
 
   @override
-  Future<List<SaleSummary>> recent({int limit = 50}) async {
-    final rows = await _db.rawQuery(
-        'SELECT id, number, created_at, total_cents FROM sales ORDER BY created_at DESC LIMIT ?',
-        [limit]);
+  Future<List<SaleSummary>> recent({int limit = 50, int? number}) async {
+    final rows = await _db.query('sales',
+        columns: ['id', 'number', 'created_at', 'total_cents', 'status'],
+        where: number == null ? null : 'number = ?',
+        whereArgs: number == null ? null : [number],
+        orderBy: 'created_at DESC',
+        limit: limit);
     return [
       for (final r in rows)
         SaleSummary(r['id'] as String, (r['number'] as int?) ?? 0,
-            DateTime.parse(r['created_at'] as String), r['total_cents'] as int)
+            DateTime.parse(r['created_at'] as String), r['total_cents'] as int,
+            isRefund: r['status'] == 'refund')
     ];
+  }
+
+  @override
+  Future<CompletedSale?> byId(String id) async {
+    final s = await _db.query('sales', where: 'id = ?', whereArgs: [id]);
+    if (s.isEmpty) return null;
+    final r = s.first;
+    final lines = await _db.query('sale_lines', where: 'sale_id = ?', whereArgs: [id], orderBy: 'rowid');
+    final pays = await _db.query('payments', where: 'sale_id = ?', whereArgs: [id], orderBy: 'rowid');
+    return CompletedSale(
+      id: id,
+      number: (r['number'] as int?) ?? 0,
+      registerId: (r['register_id'] as String?) ?? '',
+      shiftId: r['shift_id'] as String?,
+      createdAt: DateTime.parse(r['created_at'] as String),
+      status: SaleStatus.values.byName(r['status'] as String),
+      originalSaleId: r['original_sale_id'] as String?,
+      approvedBy: r['approved_by'] as String?,
+      totalCents: r['total_cents'] as int,
+      gstCents: r['gst_cents'] as int,
+      roundingCents: r['rounding_cents'] as int,
+      lines: [
+        for (final l in lines)
+          SaleLineRecord(
+            id: l['id'] as String,
+            productId: l['product_id'] as String,
+            name: l['name'] as String,
+            quantity: l['quantity'] as int,
+            unitPriceCents: l['unit_price_cents'] as int,
+            shelfPriceCents: l['shelf_price_cents'] as int,
+            costCents: l['cost_cents'] as int,
+            gstFree: (l['gst_free'] as int) == 1,
+            originalLineId: l['original_line_id'] as String?,
+          )
+      ],
+      payments: [
+        for (final p in pays)
+          SalePayment(
+            id: p['id'] as String,
+            tender: Tender.values.byName(p['tender'] as String),
+            amountCents: p['amount_cents'] as int,
+            tenderedCents: p['tendered_cents'] as int?,
+            changeCents: p['change_cents'] as int,
+            reference: p['reference'] as String?,
+            cardLabel: p['card_label'] as String?,
+            moto: (p['moto'] as int) == 1,
+            confirmedManually: (p['confirmed_manually'] as int) == 1,
+          )
+      ],
+    );
+  }
+
+  @override
+  Future<Map<String, int>> returnedQuantities(String saleId) async {
+    final rows = await _db.rawQuery(
+        '''SELECT l.original_line_id AS line, -SUM(l.quantity) AS q FROM sale_lines l
+           JOIN sales s ON s.id = l.sale_id
+           WHERE s.original_sale_id = ? AND l.original_line_id IS NOT NULL
+           GROUP BY l.original_line_id''',
+        [saleId]);
+    return {for (final r in rows) r['line'] as String: r['q'] as int};
   }
 
   @override

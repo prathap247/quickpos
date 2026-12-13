@@ -15,7 +15,7 @@ The register keeps selling when the internet drops. Every amount of money is an 
 
 Planned: `apps/backoffice` (owner web app) from M1 part 2.
 
-## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments
+## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments, returns
 
 Working now in the register:
 
@@ -62,6 +62,15 @@ M4 payments:
 - **Bank transfer**: amount and optional reference, confirmed once the money shows in the bank app. **Uber Eats / DoorDash**: needs the order number; kept out of the drawer and shown separately on the shift report.
 - The terminal is simulated for now (the preview shows Approve, Decline and Lose connection buttons). A real integration (for example Linkly Cloud) is a new `PaymentTerminal` implementation.
 - Shift report and end-of-shift check list takings by tender; expected cash uses cash only.
+
+Sales history and returns (receipt icon in the top bar):
+
+- Recent sales and refunds, newest first; search by receipt number. Open one to see its receipt, **Reprint** a copy, or **Return items**.
+- Choose lines and quantities to return, or Return all. You can never return more than was sold minus what was already returned.
+- Money goes back as cash (rounded to 5c), to card through the card machine (same declined / lost-connection handling as sales), by bank transfer, or through Uber Eats / DoorDash, defaulting to how the sale was paid.
+- A cashier needs a **manager PIN** to refund; a manager or owner approves their own. The approver is saved on the refund.
+- A refund is its own receipt ("REFUND / ADJUSTMENT NOTE", naming the original sale) with negative quantities and amounts, linked to the original sale and lines. It counts in the shift's cash and shows as Refunds on the shift report. The API puts the stock back.
+- To change a past sale, return the items and ring up a new sale, so every receipt stays as printed.
 
 Not yet: sending the outbox to the API (M5), store details from settings (a demo store is used).
 

@@ -10,7 +10,9 @@ class ReceiptBuilder {
   final StoreInfo store;
   final int width;
 
-  ReceiptDocument build(CompletedSale sale) {
+  /// [originalNumber]: for a refund, the receipt number of the sale the
+  /// goods came from.
+  ReceiptDocument build(CompletedSale sale, {int? originalNumber, bool copy = false}) {
     final out = <String>[];
     void center(String s) {
       final pad = ((width - s.length) / 2).floor().clamp(0, width);
@@ -29,8 +31,10 @@ class ReceiptBuilder {
     if (store.phone != null) center('Ph ${store.phone}');
     center('ABN ${store.abn}');
     out.add('');
-    center('TAX INVOICE');
-    lr('Sale ${sale.number.toString().padLeft(6, '0')}', _date(sale.createdAt));
+    if (copy) center('*** COPY ***');
+    center(sale.isRefund ? 'REFUND / ADJUSTMENT NOTE' : 'TAX INVOICE');
+    lr('${sale.isRefund ? 'Refund' : 'Sale'} ${sale.number.toString().padLeft(6, '0')}', _date(sale.createdAt));
+    if (originalNumber != null) lr('For sale ${originalNumber.toString().padLeft(6, '0')}', '');
     out.add(rule);
 
     for (final l in sale.lines) {
@@ -47,9 +51,9 @@ class ReceiptBuilder {
     }
 
     out.add(rule);
-    final items = sale.lines.fold(0, (s, l) => s + l.quantity);
+    final items = sale.lines.fold(0, (s, l) => s + l.quantity.abs());
     lr('$items item${items == 1 ? '' : 's'}', '');
-    lr('TOTAL', formatCents(sale.totalCents));
+    lr(sale.isRefund ? 'REFUND TOTAL' : 'TOTAL', formatCents(sale.totalCents));
     if (sale.roundingCents != 0) lr('Cash rounding', formatCents(sale.roundingCents));
     for (final p in sale.payments) {
       final label = p.tender == Tender.card && p.cardLabel != null ? p.cardLabel! : p.tender.label;

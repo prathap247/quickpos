@@ -1,8 +1,10 @@
 import 'package:uuid/uuid.dart';
 
 import '../core/cash.dart';
+import '../core/money.dart';
 import 'basket.dart';
 import 'payment_plan.dart';
+import 'refund.dart';
 import 'sale.dart';
 
 /// Turns the basket into a completed cash sale. Ids are UUID v7, made on
@@ -53,6 +55,62 @@ class Checkout {
       totalCents: basket.totalCents,
       gstCents: basket.gstCents,
       roundingCents: plan.roundingCents,
+    );
+  }
+
+  /// The refund for [request], paid back by [payment] (amount positive as
+  /// handed back; it is stored negative). Cash is rounded to 5c.
+  CompletedSale refund(
+    ReturnRequest request, {
+    required Tender tender,
+    required int number,
+    String? shiftId,
+    String? approvedBy,
+    String? reference,
+    String? cardLabel,
+    bool confirmedManually = false,
+  }) {
+    if (request.isEmpty) throw StateError('nothing to return');
+    final total = request.totalCents;
+    final rounding = tender == Tender.cash ? roundCash(total) - total : 0;
+    final saleId = _newId();
+    final lines = [
+      for (final (l, q) in request.lines)
+        SaleLineRecord(
+          id: _newId(),
+          productId: l.productId,
+          name: l.name,
+          quantity: -q,
+          unitPriceCents: l.unitPriceCents,
+          shelfPriceCents: l.shelfPriceCents,
+          costCents: l.costCents,
+          gstFree: l.gstFree,
+          originalLineId: l.id,
+        )
+    ];
+    return CompletedSale(
+      id: saleId,
+      number: number,
+      registerId: registerId,
+      shiftId: shiftId,
+      createdAt: _clock(),
+      lines: lines,
+      payments: [
+        SalePayment(
+          id: _newId(),
+          tender: tender,
+          amountCents: -(total + rounding),
+          reference: reference,
+          cardLabel: cardLabel,
+          confirmedManually: confirmedManually,
+        ),
+      ],
+      totalCents: -total,
+      gstCents: -request.gstCents,
+      roundingCents: -rounding,
+      status: SaleStatus.refund,
+      originalSaleId: request.original.id,
+      approvedBy: approvedBy,
     );
   }
 

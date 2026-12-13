@@ -63,6 +63,7 @@ class SaleLineRecord {
     required this.shelfPriceCents,
     required this.costCents,
     required this.gstFree,
+    this.originalLineId,
   });
 
   factory SaleLineRecord.fromBasket(String id, BasketLine l) => SaleLineRecord(
@@ -85,8 +86,13 @@ class SaleLineRecord {
   final int costCents;
   final bool gstFree;
 
+  /// On a refund line: the line of the original sale being returned.
+  final String? originalLineId;
+
   int get totalCents => unitPriceCents * quantity;
 }
+
+enum SaleStatus { completed, refund }
 
 /// A finished sale, as saved on the register and sent to the API.
 /// Nothing in it changes after it is saved; refunds are new sales.
@@ -102,6 +108,9 @@ class CompletedSale {
     required this.gstCents,
     required this.roundingCents,
     this.shiftId,
+    this.status = SaleStatus.completed,
+    this.originalSaleId,
+    this.approvedBy,
   });
 
   final String id;
@@ -117,6 +126,16 @@ class CompletedSale {
   final int gstCents;
   final int roundingCents;
 
+  /// A refund has negative quantities, totals and payments, and points
+  /// at the sale it returns goods from.
+  final SaleStatus status;
+  final String? originalSaleId;
+
+  /// Staff id of the manager who approved a refund.
+  final String? approvedBy;
+
+  bool get isRefund => status == SaleStatus.refund;
+
   int get paidCents => totalCents + roundingCents;
   int get changeCents => payments.fold(0, (s, p) => s + p.changeCents);
 
@@ -125,7 +144,9 @@ class CompletedSale {
         'id': id,
         'registerId': registerId,
         'shiftId': shiftId,
-        'status': 'completed',
+        'status': status.name,
+        if (originalSaleId != null) 'originalSaleId': originalSaleId,
+        if (approvedBy != null) 'approvedBy': approvedBy,
         'createdAt': _isoWithOffset(createdAt),
         'roundingCents': roundingCents,
         'lines': [
@@ -139,6 +160,7 @@ class CompletedSale {
               'shelfPriceCents': l.shelfPriceCents,
               'costCents': l.costCents,
               'gstFree': l.gstFree,
+              if (l.originalLineId != null) 'originalLineId': l.originalLineId,
             }
         ],
         'payments': [

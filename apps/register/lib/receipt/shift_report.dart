@@ -27,6 +27,7 @@ class ShiftReportBuilder {
     out.add(rule);
     lr('Sales', '${totals.saleCount}');
     lr('Sales total', formatCents(totals.salesCents));
+    if (totals.refundCount > 0) lr('Refunds (${totals.refundCount})', formatCents(-totals.refundCents));
     for (final t in Tender.values) {
       final amount = totals.byTender[t.name];
       if (amount != null && amount != 0) lr('  ${t.label}', formatCents(amount));

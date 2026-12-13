@@ -88,6 +88,8 @@ class ShiftTotals {
     required this.cashCents,
     this.byTender = const {},
     this.manualCardCount = 0,
+    this.refundCount = 0,
+    this.refundCents = 0,
   });
   final int saleCount;
   final int salesCents;
@@ -100,4 +102,9 @@ class ShiftTotals {
 
   /// Card payments the cashier confirmed by hand after the terminal dropped.
   final int manualCardCount;
+
+  /// Refunds given during the shift (count, and value as a positive amount).
+  /// [salesCents] counts completed sales only; payments are net of refunds.
+  final int refundCount;
+  final int refundCents;
 }

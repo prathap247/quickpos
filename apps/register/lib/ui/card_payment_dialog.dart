@@ -21,11 +21,15 @@ class CardPaymentDialog extends StatefulWidget {
     required this.amountCents,
     required this.newReference,
     this.moto = false,
+    this.refund = false,
   });
   final PaymentTerminal terminal;
   final int amountCents;
   final String Function() newReference;
   final bool moto;
+
+  /// Money back to the customer's card instead of a purchase.
+  final bool refund;
 
   @override
   State<CardPaymentDialog> createState() => _CardPaymentDialogState();
@@ -54,8 +58,10 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
   Future<void> _send() async {
     final attempt = ++_attempt;
     setState(() => _state = _State.waiting);
-    final r = await widget.terminal.purchase(
-        amountCents: widget.amountCents, reference: widget.newReference(), moto: widget.moto);
+    final r = widget.refund
+        ? await widget.terminal.refund(amountCents: widget.amountCents, reference: widget.newReference())
+        : await widget.terminal.purchase(
+            amountCents: widget.amountCents, reference: widget.newReference(), moto: widget.moto);
     // An answer that arrives after the cashier gave up waiting is ignored;
     // the cashier is already checking the machine by hand.
     if (!mounted || attempt != _attempt || _state != _State.waiting) return;
@@ -80,7 +86,7 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
       canPop: false,
       child: AlertDialog(
         title: Text(switch (_state) {
-          _State.waiting => 'Card $amount',
+          _State.waiting => widget.refund ? 'Card refund $amount' : 'Card $amount',
           _State.refused => 'Not approved',
           _State.lost => 'No answer from the card machine',
         }),

@@ -112,6 +112,26 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     ]);
   });
 
+  test('a refund puts stock back and links to the original sale', async () => {
+    const refund = {
+      id: '0193c0de-0000-7000-8000-000000000003',
+      registerId: 'reg-1',
+      status: 'refund',
+      originalSaleId: '0193c0de-0000-7000-8000-000000000001',
+      approvedBy: 'staff-alex',
+      createdAt: '2026-12-12T12:00:00+11:00',
+      lines: [{ id: 'l3', productId: 'p-cola', name: 'Cola', quantity: -1, unitPriceCents: 352, shelfPriceCents: 399, costCents: 160, gstFree: false, originalLineId: 'l1' }],
+      payments: [{ id: 'pay4', tender: 'cash', amountCents: -350 }],
+      roundingCents: 2,
+    };
+    const r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [refund] } });
+    assert.equal(r.statusCode, 200, r.body);
+    const s = (await pool.query('SELECT total_cents, gst_cents, original_sale_id, approved_by FROM sales WHERE id = $1', [refund.id])).rows[0];
+    assert.deepEqual(s, { total_cents: -352, gst_cents: -32, original_sale_id: '0193c0de-0000-7000-8000-000000000001', approved_by: 'staff-alex' });
+    const stock = (await pool.query(`SELECT quantity, reason FROM stock_movements WHERE ref_id = $1`, [refund.id])).rows;
+    assert.deepEqual(stock, [{ quantity: 1, reason: 'refund' }]);
+  });
+
   test('accepts the register\'s sale payload (shared example)', async () => {
     const sale = JSON.parse(readFileSync(new URL('../../../packages/core-spec/sync-sale.example.json', import.meta.url), 'utf8'));
     const r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });
