@@ -82,10 +82,22 @@ class Shift {
 
 /// What happened during a shift, for the close-out screen and report.
 class ShiftTotals {
-  const ShiftTotals({required this.saleCount, required this.salesCents, required this.cashCents});
+  const ShiftTotals({
+    required this.saleCount,
+    required this.salesCents,
+    required this.cashCents,
+    this.byTender = const {},
+    this.manualCardCount = 0,
+  });
   final int saleCount;
   final int salesCents;
 
   /// Cash kept in the drawer from sales (rounded amounts, change already given).
   final int cashCents;
+
+  /// Amount taken per tender name (cash, card, transfer, ubereats, doordash).
+  final Map<String, int> byTender;
+
+  /// Card payments the cashier confirmed by hand after the terminal dropped.
+  final int manualCardCount;
 }

@@ -1,0 +1,178 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../core/money.dart';
+import '../hardware/payment_terminal.dart';
+
+/// What happened on the card machine, as far as the register knows.
+class CardOutcome {
+  const CardOutcome(this.result, {this.confirmedManually = false});
+  final TerminalResult result;
+  final bool confirmedManually;
+}
+
+/// Sends the amount to the card machine and waits. Declined: the cashier
+/// chooses to try again or pay another way. Connection lost: the cashier
+/// reads the card machine's screen or slip and says whether it was
+/// approved. Nothing is retried automatically, so it can never loop.
+class CardPaymentDialog extends StatefulWidget {
+  const CardPaymentDialog({
+    super.key,
+    required this.terminal,
+    required this.amountCents,
+    required this.newReference,
+    this.moto = false,
+  });
+  final PaymentTerminal terminal;
+  final int amountCents;
+  final String Function() newReference;
+  final bool moto;
+
+  @override
+  State<CardPaymentDialog> createState() => _CardPaymentDialogState();
+}
+
+enum _State { waiting, refused, lost }
+
+class _CardPaymentDialogState extends State<CardPaymentDialog> {
+  var _state = _State.waiting;
+  TerminalResult? _last;
+  int _attempt = 0;
+  final _auth = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _send();
+  }
+
+  @override
+  void dispose() {
+    _auth.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final attempt = ++_attempt;
+    setState(() => _state = _State.waiting);
+    final r = await widget.terminal.purchase(
+        amountCents: widget.amountCents, reference: widget.newReference(), moto: widget.moto);
+    // An answer that arrives after the cashier gave up waiting is ignored;
+    // the cashier is already checking the machine by hand.
+    if (!mounted || attempt != _attempt || _state != _State.waiting) return;
+    switch (r.outcome) {
+      case TerminalOutcome.approved:
+        Navigator.of(context).pop(CardOutcome(r));
+      case TerminalOutcome.declined || TerminalOutcome.cancelled:
+        setState(() {
+          _last = r;
+          _state = _State.refused;
+        });
+      case TerminalOutcome.connectionLost:
+        setState(() => _state = _State.lost);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final amount = formatCents(widget.amountCents);
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: Text(switch (_state) {
+          _State.waiting => 'Card $amount',
+          _State.refused => 'Not approved',
+          _State.lost => 'No answer from the card machine',
+        }),
+        content: SizedBox(
+          width: 380,
+          child: switch (_state) {
+            _State.waiting => _waiting(t),
+            _State.refused => Text(
+                '${_last?.message ?? 'Declined'}. Ask the customer to try again or to pay another way.',
+                key: const Key('card-refused')),
+            _State.lost => _lost(t),
+          },
+        ),
+        actions: switch (_state) {
+          _State.waiting => [
+              TextButton(
+                key: const Key('card-no-answer'),
+                onPressed: () => setState(() => _state = _State.lost),
+                child: const Text('Card machine not responding'),
+              ),
+            ],
+          _State.refused => [
+              TextButton(
+                key: const Key('card-other'),
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Pay another way'),
+              ),
+              FilledButton(key: const Key('card-retry'), onPressed: _send, child: const Text('Try again')),
+            ],
+          _State.lost => [
+              TextButton(
+                key: const Key('manual-declined'),
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Not approved'),
+              ),
+              FilledButton(
+                key: const Key('manual-approved'),
+                onPressed: () => Navigator.of(context).pop(CardOutcome(
+                  TerminalResult(TerminalOutcome.approved,
+                      authCode: _auth.text.trim().isEmpty ? null : _auth.text.trim()),
+                  confirmedManually: true,
+                )),
+                child: const Text('It says APPROVED'),
+              ),
+            ],
+        },
+      ),
+    );
+  }
+
+  Widget _waiting(TextTheme t) {
+    final term = widget.terminal;
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const SizedBox(height: 8),
+      const Center(child: CircularProgressIndicator()),
+      const SizedBox(height: 16),
+      Text(
+        widget.moto ? 'Key the card details on the card machine.' : 'Customer taps, inserts or swipes on the card machine.',
+        textAlign: TextAlign.center,
+      ),
+      if (term is SimulatedTerminal && term.interactive) ...[
+        const Divider(height: 32),
+        Text('Simulated card machine', style: t.labelLarge, textAlign: TextAlign.center),
+        const SizedBox(height: 8),
+        Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
+          FilledButton.tonal(
+              key: const Key('sim-approve'),
+              onPressed: () => term.answer(TerminalOutcome.approved),
+              child: const Text('Approve')),
+          FilledButton.tonal(
+              key: const Key('sim-decline'),
+              onPressed: () => term.answer(TerminalOutcome.declined),
+              child: const Text('Decline')),
+          FilledButton.tonal(
+              key: const Key('sim-lost'),
+              onPressed: () => term.answer(TerminalOutcome.connectionLost),
+              child: const Text('Lose connection')),
+        ]),
+      ],
+    ]);
+  }
+
+  Widget _lost(TextTheme t) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('Look at the card machine screen or its printed slip for ${formatCents(widget.amountCents)}.'),
+        const SizedBox(height: 8),
+        const Text('Only press "It says APPROVED" if you can see it was approved. '
+            'If you are not sure, choose Not approved and take payment again.'),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('manual-auth'),
+          controller: _auth,
+          decoration: const InputDecoration(labelText: 'Auth code from the slip (optional)'),
+        ),
+      ]);
+}

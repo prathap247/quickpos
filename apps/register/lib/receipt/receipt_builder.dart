@@ -52,14 +52,17 @@ class ReceiptBuilder {
     lr('TOTAL', formatCents(sale.totalCents));
     if (sale.roundingCents != 0) lr('Cash rounding', formatCents(sale.roundingCents));
     for (final p in sale.payments) {
-      final label = switch (p.tender) {
-        Tender.cash => 'Cash',
-        Tender.card => 'Card',
-        Tender.transfer => 'Bank transfer',
-        Tender.ubereats => 'Uber Eats',
-        Tender.doordash => 'DoorDash',
-      };
+      final label = p.tender == Tender.card && p.cardLabel != null ? p.cardLabel! : p.tender.label;
       lr(label, formatCents(p.tenderedCents ?? p.amountCents));
+      final ref = switch (p.tender) {
+        Tender.card => p.reference == null ? null : 'Auth ${p.reference}',
+        Tender.transfer => p.reference == null ? null : 'Ref ${p.reference}',
+        Tender.ubereats || Tender.doordash => p.reference == null ? null : 'Order ${p.reference}',
+        Tender.cash => null,
+      };
+      if (ref != null) out.add('  $ref');
+      if (p.moto) out.add('  Phone order (card not present)');
+      if (p.confirmedManually) out.add('  Approved on card machine, confirmed by staff');
     }
     if (sale.changeCents > 0) lr('Change', formatCents(sale.changeCents));
     out.add('');

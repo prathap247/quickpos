@@ -150,16 +150,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
         fullscreenDialog: true,
         builder: (_) => PaymentScreen(
           totalCents: _basket.totalCents,
-          onComplete: (tendered) async {
-            final s = svc.checkout.cashSale(_basket,
-                tenderedCents: tendered,
+          terminal: svc.hardware.terminal,
+          newId: svc.newId,
+          onComplete: (plan) async {
+            final s = svc.checkout.sale(_basket, plan,
                 number: await svc.sales.nextNumber(),
                 shiftId: widget.session?.shift.id);
             await svc.sales.save(s);
             final receipt = ReceiptBuilder(svc.store).build(s);
             // A printer or drawer fault must never lose a saved sale.
             try {
-              await svc.hardware.drawer.open();
+              if (s.payments.any((p) => p.inDrawer)) await svc.hardware.drawer.open();
               await svc.hardware.printer.print(receipt);
             } catch (e) {
               debugPrint('hardware: $e');

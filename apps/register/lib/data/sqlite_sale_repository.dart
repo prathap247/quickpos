@@ -33,7 +33,8 @@ class SqliteSaleRepository implements SaleRepository {
             'id': p.id, 'sale_id': sale.id, 'tender': p.tender.name,
             'amount_cents': p.amountCents, 'tendered_cents': p.tenderedCents,
             'change_cents': p.changeCents, 'in_drawer': p.inDrawer ? 1 : 0,
-            'reference': p.reference,
+            'reference': p.reference, 'card_label': p.cardLabel,
+            'moto': p.moto ? 1 : 0, 'confirmed_manually': p.confirmedManually ? 1 : 0,
           });
         }
         b.insert('outbox', {
