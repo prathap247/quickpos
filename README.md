@@ -141,6 +141,7 @@ Endpoints (all `/v1` data routes need `Authorization: Bearer <till key>`):
 | --- | --- | --- |
 | GET | `/health` | Database reachable (no key needed) |
 | POST | `/v1/auth/register-device` | Owner email + password + till name → a key for that till (no key needed; rate limited) |
+| GET | `/owner` | Owner web page: sign in with email + password to see a day's sales, payment types, shifts and tills, and block a till (cookie session, no device key) |
 | GET | `/v1/products?since=&q=&limit=` | Products changed since a cursor, for register pull |
 | GET | `/v1/products/barcode/:code` | Lookup by barcode |
 | PUT | `/v1/products` | Create or update up to 1,000 products (back office, import) |

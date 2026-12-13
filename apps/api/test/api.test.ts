@@ -7,6 +7,7 @@ import { buildApp } from '../src/app.ts';
 import { createPool } from '../src/db/pool.ts';
 import { migrate } from '../src/db/migrate.ts';
 import { createStore, revokeDevice } from '../src/auth/accounts.ts';
+import { hashKey, newDeviceKey } from '../src/auth/crypto.ts';
 
 // Needs a throwaway PostgreSQL: TEST_DATABASE_URL. Skipped when unset.
 const url = process.env.TEST_DATABASE_URL;
@@ -190,5 +191,74 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual(r.json().accepted, [sale.id]);
     const s = (await pool.query('SELECT total_cents, gst_cents, rounding_cents FROM sales WHERE id = $1', [sale.id])).rows[0];
     assert.deepEqual(s, { total_cents: 1054, gst_cents: 64, rounding_cents: 1 });
+  });
+
+  test('owner page: sign in, see only this store\'s day, block a till, sign out', async () => {
+    const form = (o: Record<string, string>) => ({ 'content-type': 'application/x-www-form-urlencoded', payload: new URLSearchParams(o).toString() });
+    let r = await app.inject({ url: '/owner' });
+    assert.equal(r.statusCode, 200);
+    assert.match(r.body, /owner sign-in/);
+    assert.match(String(r.headers['content-security-policy']), /default-src 'none'/);
+
+    let f = form({ email: 'owner@test.example', password: 'wrong password' });
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': f['content-type'] }, payload: f.payload });
+    assert.equal(r.statusCode, 401);
+    assert.match(r.body, /Email or password is wrong/);
+
+    f = form({ email: 'owner@test.example', password: 'correct horse 1' });
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': f['content-type'], origin: 'https://evil.example' }, payload: f.payload });
+    assert.equal(r.statusCode, 403, 'a post from another site is refused');
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': f['content-type'], origin: 'null', 'sec-fetch-site': 'cross-site' }, payload: f.payload });
+    assert.equal(r.statusCode, 403, 'a hidden-origin post from another site is refused');
+
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': f['content-type'], origin: 'null', 'sec-fetch-site': 'same-origin' }, payload: f.payload });
+    assert.equal(r.statusCode, 303);
+    const setCookie = String(r.headers['set-cookie']);
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Strict/);
+    const cookie = setCookie.split(';')[0]!;
+    const stored = (await pool.query('SELECT token_hash FROM owner_sessions')).rows;
+    assert.ok(stored.every((s) => /^[0-9a-f]{64}$/.test(s.token_hash) && !cookie.includes(s.token_hash)));
+
+    // A name that would be HTML is shown as text.
+    const sneaky = {
+      id: '0193c0de-0000-7000-8000-0000000000aa', registerId: 'reg-1', status: 'completed', createdAt: '2026-12-12T11:00:00+11:00',
+      lines: [{ id: 'lx', productId: 'p-cola', name: '<script>x</script>', quantity: 1, unitPriceCents: 100, shelfPriceCents: 100, costCents: 50, gstFree: true }],
+      payments: [{ id: 'payx', tender: 'card', amountCents: 100 }], roundingCents: 0,
+    };
+    await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sneaky] } });
+    await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: other, payload: { sales: [{ ...sneaky, id: '0193c0de-0000-7000-8000-0000000000bb', lines: [{ ...sneaky.lines[0], id: 'ly', name: 'Other store item' }], payments: [{ id: 'payy', tender: 'cash', amountCents: 100 }] }] } });
+
+    r = await app.inject({ url: '/owner?date=2026-12-12', headers: { cookie } });
+    assert.equal(r.statusCode, 200);
+    assert.match(r.body, /Test Mart/);
+    assert.match(r.body, /Cola/);
+    assert.match(r.body, /\$7\.04/);
+    assert.match(r.body, /Till 1/);
+    assert.ok(r.body.includes('&#60;script&#62;x&#60;/script&#62;'));
+    assert.ok(!r.body.includes('<script>'));
+    assert.ok(!r.body.includes('Other store item'), 'another store\'s sales never show');
+    r = await app.inject({ url: '/owner?date=2026-12-11', headers: { cookie } });
+    assert.match(r.body, /No sales synced for this day/);
+
+    const otherDevice = (await pool.query(`SELECT id FROM devices WHERE store_id = 'other' LIMIT 1`)).rows[0].id;
+    await app.inject({ method: 'POST', url: `/owner/devices/${otherDevice}/block`, headers: { cookie } });
+    assert.equal((await pool.query('SELECT revoked_at FROM devices WHERE id = $1', [otherDevice])).rows[0].revoked_at, null, 'cannot block another store\'s till');
+
+    // (Logins for this owner are rate limited by an earlier test, so add the till directly.)
+    const freshKey = newDeviceKey();
+    const freshId = 'dev_to_block';
+    await pool.query(`INSERT INTO devices (id, store_id, name, key_hash) VALUES ($1, 'store-test', 'Till to block', $2)`, [freshId, hashKey(freshKey)]);
+    await app.inject({ method: 'POST', url: `/owner/devices/${freshId}/block`, headers: { cookie, origin: 'https://evil.example' } });
+    assert.equal((await pool.query('SELECT revoked_at FROM devices WHERE id = $1', [freshId])).rows[0].revoked_at, null, 'cross-site block refused');
+    r = await app.inject({ method: 'POST', url: `/owner/devices/${freshId}/block`, headers: { cookie } });
+    assert.equal(r.statusCode, 303);
+    r = await app.inject({ url: '/v1/products', headers: { authorization: `Bearer ${freshKey}` } });
+    assert.equal(r.statusCode, 401, 'a blocked till stops syncing');
+
+    r = await app.inject({ method: 'POST', url: '/owner/logout', headers: { cookie } });
+    assert.equal(r.statusCode, 303);
+    r = await app.inject({ url: '/owner', headers: { cookie } });
+    assert.match(r.body, /owner sign-in/, 'signed out session no longer works');
   });
 });
