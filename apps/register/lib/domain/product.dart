@@ -24,6 +24,32 @@ class Product {
   final String? category;
   final DateTime? updatedAt;
 
+  /// Shape of PUT /v1/products (apps/api/src/routes/products.ts).
+  Map<String, Object?> toSyncJson() => {
+        'id': id,
+        'name': name,
+        'category': category,
+        'priceCents': priceCents,
+        'costCents': costCents,
+        'memberPriceCents': memberPriceCents,
+        'gstFree': gstFree,
+        'barcodes': barcodes,
+        'active': true,
+      };
+
+  /// A product from GET /v1/products.
+  factory Product.fromApi(Map<String, dynamic> j) => Product(
+        id: j['id'] as String,
+        name: j['name'] as String,
+        priceCents: j['priceCents'] as int,
+        costCents: j['costCents'] as int,
+        memberPriceCents: j['memberPriceCents'] as int?,
+        gstFree: j['gstFree'] as bool? ?? false,
+        category: j['category'] as String?,
+        barcodes: [for (final b in (j['barcodes'] as List? ?? const [])) b as String],
+        updatedAt: j['updatedAt'] == null ? null : DateTime.parse(j['updatedAt'] as String),
+      );
+
   Product copyWith({
     String? name,
     List<String>? barcodes,

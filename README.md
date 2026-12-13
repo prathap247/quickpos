@@ -15,7 +15,7 @@ The register keeps selling when the internet drops. Every amount of money is an 
 
 Planned: `apps/backoffice` (owner web app) from M1 part 2.
 
-## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments, returns
+## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments, returns, M5 sync
 
 Working now in the register:
 
@@ -72,7 +72,18 @@ Sales history and returns (receipt icon in the top bar):
 - A refund is its own receipt ("REFUND / ADJUSTMENT NOTE", naming the original sale) with negative quantities and amounts, linked to the original sale and lines. It counts in the shift's cash and shows as Refunds on the shift report. The API puts the stock back.
 - To change a past sale, return the items and ring up a new sale, so every receipt stays as printed.
 
-Not yet: sending the outbox to the API (M5), store details from settings (a demo store is used).
+M5 sync with the API (cloud icon in the top bar):
+
+- Set the **server address and store ID** on the Sync screen (managers and owners). Test connection checks the server answers first. Until it is set, everything stays on the register.
+- Sales, refunds, closed shifts and products added or edited on the register wait in the local **outbox** and are sent in order, in batches of 100, to `POST /v1/sync/sales`, `POST /v1/sync/shifts` and `PUT /v1/products`. The API ignores anything it already has, so a resend is harmless.
+- Product changes are **pulled** from `GET /v1/products` with a cursor (server wins); products made inactive in the back office disappear from the register.
+- Runs in the background every 15 seconds and right after a sale. Selling never waits for it. Offline, it retries with backoff (30 seconds up to 10 minutes) and catches up when the server is back.
+- A row the server refuses (for example a barcode already used by another product) is parked with its error so it never blocks the rest. The Sync screen lists them with "Try refused items again".
+- The icon shows synced, sending (with the count waiting), offline, or not set up.
+- Checked end to end against the real API: a product push, a split cash/card sale and a refund arrive with stock moved.
+- The browser preview has no server, so sync is off there.
+
+Not yet: API login (the store ID header is not security; keep the API private until auth lands), and store details from settings (a demo store is used).
 
 ## Previews on your phone
 
@@ -163,5 +174,5 @@ More detail in [docs/architecture.md](docs/architecture.md).
 | M2 Register core | ✅ cash payment with denominations 5c to $100, receipt, save sale + outbox. Next: park/recall |
 | M3 Staff and shifts | ✅ PIN login, roles, clock in/out with float count, blind till count and shift report. Next: auto-lock, manager PIN for overrides, API login |
 | M4 Payments | ✅ split payments; card (simulated terminal) with manual confirm on lost connection, MOTO, transfer, Uber Eats/DoorDash. Next: real terminal adapter (Linkly Cloud) for the pilot |
-| M5 Sync and reports | Outbox push, daily sales, settlement and day lock |
+| M5 Sync and reports | ✅ outbox push, product pull, shifts endpoint, offline retry. Next: API login, daily sales report, settlement and day lock |
 | M6–M8 | Stock control, offers and member pricing (never below cost), history, returns, polish |

@@ -105,6 +105,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
         confirmedManually: manual,
       );
       await svc.sales.save(refund);
+      svc.sync?.nudge();
       final doc = ReceiptBuilder(svc.store).build(refund, originalNumber: widget.sale.number);
       try {
         if (_method == Tender.cash) await svc.hardware.drawer.open();

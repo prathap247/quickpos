@@ -16,6 +16,7 @@ import 'products_screen.dart';
 import 'sales_history_screen.dart';
 import 'shift_gate.dart';
 import 'staff_screen.dart';
+import 'sync_screen.dart';
 import 'theme.dart';
 
 /// The selling screen: search or scan on the left, basket on the right.
@@ -158,6 +159,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 number: await svc.sales.nextNumber(),
                 shiftId: widget.session?.shift.id);
             await svc.sales.save(s);
+            svc.sync?.nudge();
             final receipt = ReceiptBuilder(svc.store).build(s);
             // A printer or drawer fault must never lose a saved sale.
             try {
@@ -222,6 +224,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       appBar: AppBar(
         title: const Text('QuickPOS'),
         actions: [
+          if (widget.services.sync != null) SyncIndicator(services: widget.services, session: widget.session),
           IconButton(
             key: const Key('open-sales'),
             tooltip: 'Sales and returns',

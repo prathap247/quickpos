@@ -49,6 +49,20 @@ export function saleTotals(s: SaleInput) {
   return { totalCents: total, gstCents: gstIncluded(taxable) };
 }
 
+export const ShiftInput = z.object({
+  id: z.string().min(1).max(64),
+  staffId: z.string().min(1).max(64),
+  staffName: z.string().max(100).nullish(),
+  registerId: z.string().min(1).max(64),
+  openedAt: z.iso.datetime({ offset: true }),
+  closedAt: z.iso.datetime({ offset: true }).nullish(),
+  floatCents: int.min(0),
+  countedCashCents: int.nullish(),
+  expectedCashCents: int.nullish(),
+  note: z.string().max(1000).nullish(),
+});
+export type ShiftInput = z.infer<typeof ShiftInput>;
+
 export const syncRoutes =
   (pool: pg.Pool): FastifyPluginAsync =>
   async (app) => {
@@ -117,5 +131,45 @@ export const syncRoutes =
         client.release();
       }
       return { accepted, duplicates };
+    });
+
+    /**
+     * POST /v1/sync/shifts — closed shifts from the register's outbox.
+     * Upsert on id, so a resend changes nothing and a later close wins.
+     */
+    app.post('/sync/shifts', async (req, reply) => {
+      const store = storeId(req, reply);
+      if (!store) return;
+      const body = z.object({ shifts: z.array(ShiftInput).min(1).max(200) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: z.prettifyError(body.error) });
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`INSERT INTO stores (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`, [store]);
+        for (const sh of body.data.shifts) {
+          const r = await client.query(
+            `INSERT INTO shifts (id, store_id, register_id, staff_id, staff_name, opened_at, closed_at,
+                                 float_cents, counted_cash_cents, expected_cash_cents, note)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+             ON CONFLICT (id) DO UPDATE SET closed_at = excluded.closed_at,
+               counted_cash_cents = excluded.counted_cash_cents,
+               expected_cash_cents = excluded.expected_cash_cents, note = excluded.note
+             WHERE shifts.store_id = excluded.store_id`,
+            [sh.id, store, sh.registerId, sh.staffId, sh.staffName ?? null, sh.openedAt, sh.closedAt ?? null,
+             sh.floatCents, sh.countedCashCents ?? null, sh.expectedCashCents ?? null, sh.note ?? null],
+          );
+          if (r.rowCount === 0) {
+            await client.query('ROLLBACK');
+            return reply.code(409).send({ error: `shift ${sh.id} belongs to another store` });
+          }
+        }
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+      return { accepted: body.data.shifts.map((s) => s.id) };
     });
   };

@@ -8,7 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 /// of the catalogue and saves every sale here first, so it keeps selling
 /// when the internet drops. Shapes mirror the API's PostgreSQL schema.
 class LocalDb {
-  static const version = 5;
+  static const version = 6;
 
   /// Ordered migrations. Never edit one that has shipped; add a new entry.
   static const List<List<String>> migrations = [
@@ -123,6 +123,13 @@ class LocalDb {
       'CREATE INDEX sales_original ON sales(original_sale_id)',
       'CREATE INDEX sales_number ON sales(number)',
     ],
+    // v6: sync. A row the API refuses is parked with its error so it never
+    // blocks the rows behind it.
+    [
+      'ALTER TABLE outbox ADD COLUMN error TEXT',
+      'ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0',
+      'CREATE INDEX outbox_pending ON outbox(sent_at, error, seq)',
+    ],
   ];
 
   static Future<void> _migrate(Database db, int from, int to) async {
@@ -156,10 +163,16 @@ class LocalDb {
         options: _options);
   }
 
-  /// In-memory database for tests.
+  /// In-memory database for tests. Each call gets its own empty database.
   static Future<Database> openInMemory() {
     sqfliteFfiInit();
-    return databaseFactoryFfiNoIsolate
-        .openDatabase(inMemoryDatabasePath, options: _options);
+    return databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath,
+        options: OpenDatabaseOptions(
+          version: version,
+          singleInstance: false,
+          onConfigure: _options.onConfigure,
+          onCreate: _options.onCreate,
+          onUpgrade: _options.onUpgrade,
+        ));
   }
 }

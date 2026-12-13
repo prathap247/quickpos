@@ -1,0 +1,255 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:quickpos_register/data/database.dart';
+import 'package:quickpos_register/data/sqlite_product_repository.dart';
+import 'package:quickpos_register/data/sqlite_sale_repository.dart';
+import 'package:quickpos_register/data/staff_repository.dart';
+import 'package:quickpos_register/domain/basket.dart';
+import 'package:quickpos_register/domain/checkout.dart';
+import 'package:quickpos_register/domain/product.dart';
+import 'package:quickpos_register/domain/shift.dart';
+import 'package:quickpos_register/sync/api_client.dart';
+import 'package:quickpos_register/sync/sync_service.dart';
+import 'package:quickpos_register/ui/sync_screen.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+const cola = Product(id: 'cola', name: 'Cola 1.25L', priceCents: 352, costCents: 160, barcodes: ['9300675024235']);
+
+/// Enough of apps/api to sync against, in memory.
+class FakeApi {
+  bool up = true;
+  final calls = <String>[];
+  final sales = <String, Map>{};
+  final shifts = <String, Map>{};
+  final pushedProducts = <Map>[];
+  final serverProducts = <Map<String, dynamic>>[];
+  final Set<String> badSaleIds = {};
+
+  late final client = MockClient((req) async {
+    if (!up) throw const SocketException('connection refused');
+    expect(req.headers['x-store-id'], 'store-1');
+    final path = req.url.path;
+    calls.add('${req.method} $path${req.url.hasQuery ? '?${req.url.query}' : ''}');
+    Map body() => jsonDecode(req.body) as Map;
+    http.Response ok(Object o) => http.Response(jsonEncode(o), 200);
+    switch ('${req.method} $path') {
+      case 'GET /health':
+        return ok({'ok': true});
+      case 'POST /v1/sync/sales':
+        final list = (body()['sales'] as List).cast<Map>();
+        if (list.any((s) => badSaleIds.contains(s['id']))) {
+          return http.Response(jsonEncode({'error': 'bad sale'}), 400);
+        }
+        for (final s in list) {
+          sales[s['id'] as String] = s;
+        }
+        return ok({'accepted': [for (final s in list) s['id']], 'duplicates': []});
+      case 'POST /v1/sync/shifts':
+        for (final s in (body()['shifts'] as List).cast<Map>()) {
+          shifts[s['id'] as String] = s;
+        }
+        return ok({});
+      case 'PUT /v1/products':
+        pushedProducts.addAll((body()['products'] as List).cast<Map>());
+        return ok({});
+      case 'GET /v1/products':
+        final since = req.url.queryParameters['since'];
+        final limit = int.parse(req.url.queryParameters['limit']!);
+        final rows = serverProducts.where((p) => since == null || (p['updatedAt'] as String).compareTo(since) > 0).take(limit).toList();
+        return ok({'products': rows, 'cursor': rows.isEmpty ? since : rows.last['updatedAt']});
+    }
+    return http.Response('{"error":"not found"}', 404);
+  });
+}
+
+Map<String, dynamic> apiProduct(String id, String at, {bool active = true, int price = 500}) => {
+      'id': id,
+      'name': 'Item $id',
+      'category': null,
+      'priceCents': price,
+      'costCents': 200,
+      'memberPriceCents': null,
+      'gstFree': false,
+      'active': active,
+      'barcodes': ['bc-$id'],
+      'updatedAt': at,
+    };
+
+void main() {
+  late Database db;
+  late FakeApi api;
+  late SqliteProductRepository products;
+  late SyncService sync;
+  var now = DateTime.utc(2026, 12, 13, 9);
+
+  setUp(() async {
+    db = await LocalDb.openInMemory();
+    api = FakeApi();
+    products = SqliteProductRepository(db);
+    now = DateTime.utc(2026, 12, 13, 9);
+    sync = SyncService(
+      db: db,
+      products: products,
+      clientFor: (c) => ApiClient(baseUrl: c.url, storeId: c.storeId, client: api.client),
+      clock: () => now,
+      batchSize: 2,
+      pullLimit: 2,
+    );
+  });
+
+  Future<void> sell(String id) async {
+    final b = Basket()..add(cola);
+    await SqliteSaleRepository(db).save(Checkout(registerId: 'r', newId: () => '$id-${b.hashCode}-${DateTime.now().microsecondsSinceEpoch}')
+        .cashSale(b, tenderedCents: 500, number: 1));
+  }
+
+  test('without a server nothing is sent and sales stay queued', () async {
+    await sell('a');
+    final s = await sync.syncNow();
+    expect(s.configured, isFalse);
+    expect(s.pending, 1);
+    expect(api.calls, isEmpty);
+  });
+
+  test('offline: keeps the sale, backs off, sends it when the server is back', () async {
+    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sell('a');
+    api.up = false;
+    var s = await sync.syncNow();
+    expect(s.error, contains('Cannot reach the server'));
+    expect(s.pending, 1);
+    expect(s.lastSuccess, isNull);
+
+    api.up = true;
+    s = await sync.syncNow();
+    expect(s.error, isNull);
+    expect(s.pending, 0);
+    expect(api.sales, hasLength(1));
+    expect(s.lastSuccess, now);
+    // Sent rows are not sent again.
+    await sync.syncNow();
+    expect(api.calls.where((c) => c.startsWith('POST /v1/sync/sales')), hasLength(1));
+  });
+
+  test('outbox goes in order and in batches to the right endpoints', () async {
+    await sync.saveConfig(const SyncConfig('https://api.test/', 'store-1'));
+    await sell('a');
+    await sell('b');
+    await sell('c');
+    await products.upsertAll([cola.copyWith(priceCents: 399)]);
+    await SqliteShiftRepository(db).close(Shift(
+      id: 'sh-1',
+      staffId: 'staff-sam',
+      staffName: 'Sam',
+      registerId: 'r',
+      openedAt: DateTime.utc(2026, 12, 13, 8),
+      opening: const CashCount({1000: 2}),
+    ).close(at: DateTime.utc(2026, 12, 13, 16), counted: const CashCount({1000: 2}), expectedCents: 2000));
+    await sync.syncNow();
+    expect(api.calls.where((c) => !c.startsWith('GET')), [
+      'POST /v1/sync/sales',
+      'POST /v1/sync/sales',
+      'PUT /v1/products',
+      'POST /v1/sync/shifts',
+    ]);
+    expect(api.sales, hasLength(3));
+    expect(api.pushedProducts.single['priceCents'], 399);
+    expect(api.shifts['sh-1']!['staffName'], 'Sam');
+  });
+
+  test('a refused sale is parked and does not block the others', () async {
+    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sell('a');
+    await sell('b');
+    final bad = (await db.query('outbox', orderBy: 'seq')).first;
+    api.badSaleIds.add((jsonDecode(bad['payload'] as String) as Map)['id'] as String);
+    final s = await sync.syncNow();
+    expect(s.error, isNull);
+    expect(s.pending, 0);
+    expect(s.failed, 1);
+    expect(api.sales, hasLength(1));
+    expect((await sync.failures()).single.$2, contains('bad sale'));
+
+    api.badSaleIds.clear();
+    await sync.retryFailed();
+    final again = await sync.syncNow();
+    expect(again.failed, 0);
+    expect(api.sales, hasLength(2));
+  });
+
+  test('pulls product changes page by page from a cursor; server wins; inactive hidden', () async {
+    await products.upsertAll([cola], queueSync: false);
+    api.serverProducts.addAll([
+      apiProduct('p1', '2026-12-13T01:00:00.000001Z'),
+      apiProduct('p2', '2026-12-13T01:00:00.000002Z'),
+      {...apiProduct('cola', '2026-12-13T01:00:00.000003Z', price: 375), 'barcodes': ['9300675024235']},
+    ]);
+    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sync.syncNow();
+    expect(api.calls.where((c) => c.startsWith('GET /v1/products')).length, 2);
+    expect((await products.findByBarcode('bc-p2'))?.name, 'Item p2');
+    expect((await products.findByBarcode('9300675024235'))?.priceCents, 375);
+    expect(await db.query('outbox'), isEmpty, reason: 'pulled products are not sent back');
+
+    api.calls.clear();
+    api.serverProducts.add(apiProduct('p1', '2026-12-13T02:00:00.000000Z', active: false));
+    await sync.syncNow();
+    expect(api.calls.single, contains('since=2026-12-13T01%3A00%3A00.000003Z'));
+    expect(await products.findByBarcode('bc-p1'), isNull);
+    expect((await products.search('Item')).map((p) => p.id), ['cola', 'p2']);
+  });
+
+  test('changing the store starts the product pull again', () async {
+    api.serverProducts.add(apiProduct('p1', '2026-12-13T01:00:00.000001Z'));
+    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sync.syncNow();
+    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    api.calls.clear();
+    await sync.syncNow();
+    expect(api.calls.single, contains('since='));
+    await sync.saveConfig(const SyncConfig('https://api2.test', 'store-1'));
+    api.calls.clear();
+    await sync.syncNow();
+    expect(api.calls.single, isNot(contains('since=')));
+  });
+
+  test('shift sync payload matches the shared example the API test posts', () {
+    final s = Shift(
+      id: 'shift-1',
+      staffId: 'staff-sam',
+      staffName: 'Sam',
+      registerId: 'reg-1',
+      openedAt: DateTime.utc(2026, 12, 12, 8),
+      opening: const CashCount({10000: 2}),
+    ).close(at: DateTime.utc(2026, 12, 12, 16), counted: const CashCount({10000: 3, 2000: 2, 500: 1, 50: 1}), expectedCents: 34560, note: '10c short');
+    final example = jsonDecode(File('../../packages/core-spec/sync-shift.example.json').readAsStringSync());
+    expect(jsonDecode(jsonEncode(s.toSyncJson())), example);
+  });
+
+  testWidgets('sync screen checks the address, saves and syncs', (tester) async {
+    await tester.runAsync(() async {
+      await sell('a');
+    });
+    await tester.pumpWidget(MaterialApp(home: SyncScreen(sync: sync)));
+    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    expect(find.textContaining('Not connected'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('sync-url')), 'api.test');
+    await tester.enterText(find.byKey(const Key('sync-store')), 'store-1');
+    await tester.pump();
+    expect(find.text('Server address must start with https://'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('sync-url')), 'https://api.test');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('sync-save')));
+    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+    expect(find.text('Saved and synced.'), findsOneWidget);
+    expect(find.text('Waiting to send: 0'), findsOneWidget);
+    expect(api.sales, hasLength(1));
+  });
+}

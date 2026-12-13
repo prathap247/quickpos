@@ -70,6 +70,7 @@ class Shift {
   Map<String, Object?> toSyncJson() => {
         'id': id,
         'staffId': staffId,
+        'staffName': staffName,
         'registerId': registerId,
         'openedAt': openedAt.toUtc().toIso8601String(),
         'closedAt': closedAt?.toUtc().toIso8601String(),

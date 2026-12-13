@@ -151,6 +151,7 @@ class _ShiftGateState extends State<ShiftGate> {
   Future<ReceiptDocument> _close(CashCount counted, int expected, String? note) async {
     final closed = _ending!.close(at: _svc.clock(), counted: counted, expectedCents: expected, note: note);
     await _svc.shifts!.close(closed);
+    _svc.sync?.nudge();
     final report = ShiftReportBuilder(_svc.store).build(closed, await _svc.shifts!.totals(closed.id));
     try {
       await _svc.hardware.printer.print(report);
