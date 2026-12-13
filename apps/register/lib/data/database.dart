@@ -149,10 +149,11 @@ class LocalDb {
     onUpgrade: (db, from, to) => _migrate(db, from, to),
   );
 
-  /// Opens the on-device database. Android/iOS use the platform plugin;
-  /// Windows and Linux use the FFI build of SQLite.
+  /// Opens the on-device database. Android, iOS and macOS use the platform
+  /// plugin (on macOS it keeps the file in the app's sandboxed support
+  /// folder); Windows and Linux use the FFI build of SQLite.
   static Future<Database> open({String name = 'quickpos.db'}) async {
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
       final dir = await mobile.getDatabasesPath();
       return mobile.databaseFactory
           .openDatabase(p.join(dir, name), options: _options);

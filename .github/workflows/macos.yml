@@ -1,0 +1,43 @@
+name: Mac till app
+# Builds the register for Apple-silicon and Intel Macs, for testing against the server.
+# On main it also refreshes the "mac-latest" pre-release so there is one stable download link.
+on:
+  push:
+    branches: [main]
+    paths: ['apps/register/**', '.github/workflows/macos.yml']
+  pull_request:
+    paths: ['apps/register/macos/**', '.github/workflows/macos.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: apps/register
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build macos --release
+      - name: Zip the app
+        run: ditto -c -k --keepParent build/macos/Build/Products/Release/QuickPOS.app QuickPOS-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuickPOS-mac
+          path: apps/register/QuickPOS-mac.zip
+      - name: Publish mac-latest
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mac-latest --yes --cleanup-tag || true
+          gh release create mac-latest QuickPOS-mac.zip --prerelease --target "$GITHUB_SHA" \
+            --title "QuickPOS for Mac (latest test build)" \
+            --notes "Unsigned test build from main. After unzipping, run: xattr -cr ~/Downloads/QuickPOS.app"

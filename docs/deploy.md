@@ -25,6 +25,8 @@ Health check: `GET /health` returns `{"ok":true}` when the server and database a
    # on your computer: cd apps/api && QP_OWNER_PASSWORD=... npm run cli -- create-store ...
    ```
 
+   **Testing on a Mac:** download `QuickPOS-mac.zip` from the repo's *mac-latest* release (or the *Mac till app* workflow run), unzip it, run `xattr -cr ~/Downloads/QuickPOS.app` once (the build is unsigned), then open it.
+
 5. **Connect a till:** on the register, tap the cloud icon, enter the server address, the owner's email and password, and a name for the till. The till gets its own key; the password is not saved on it.
 
 Free plans can pause when idle, so the first sync after a quiet spell may take a few seconds. The register does not wait for it.
