@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../domain/product.dart';
@@ -62,7 +64,26 @@ class SqliteProductRepository implements ProductRepository {
   }
 
   @override
-  Future<void> upsertAll(Iterable<Product> products) async {
+  Future<void> upsertAll(Iterable<Product> products, {bool queueSync = true}) =>
+      _upsert(products, queueSync: queueSync);
+
+  @override
+  Future<void> applyFromServer(Iterable<Product> active, Iterable<String> inactiveIds) async {
+    await _upsert(active, queueSync: false);
+    final ids = inactiveIds.toList();
+    if (ids.isEmpty) return;
+    await _db.transaction((txn) async {
+      final b = txn.batch();
+      for (final id in ids) {
+        b.update('products', {'active': 0}, where: 'id = ?', whereArgs: [id]);
+        b.delete('barcodes', where: 'product_id = ?', whereArgs: [id]);
+      }
+      await b.commit(noResult: true);
+    });
+  }
+
+  Future<void> _upsert(Iterable<Product> products, {required bool queueSync}) async {
+    final now = DateTime.now().toUtc().toIso8601String();
     await _db.transaction((txn) async {
       final batch = txn.batch();
       for (final p in products) {
@@ -87,6 +108,9 @@ class SqliteProductRepository implements ProductRepository {
           batch.rawInsert(
               'INSERT OR REPLACE INTO barcodes (code, product_id) VALUES (?, ?)',
               [code, p.id]);
+        }
+        if (queueSync) {
+          batch.insert('outbox', {'kind': 'product', 'payload': jsonEncode(p.toSyncJson()), 'created_at': now});
         }
       }
       await batch.commit(noResult: true);

@@ -42,8 +42,16 @@ class MemoryProductRepository implements ProductRepository {
   }
 
   @override
-  Future<void> upsertAll(Iterable<Product> products) async =>
+  Future<void> upsertAll(Iterable<Product> products, {bool queueSync = true}) async =>
       upsertAllSync(products);
+
+  @override
+  Future<void> applyFromServer(Iterable<Product> active, Iterable<String> inactiveIds) async {
+    upsertAllSync(active);
+    for (final id in inactiveIds) {
+      _items.remove(id);
+    }
+  }
 
   @override
   Future<int> count() async => _items.length;

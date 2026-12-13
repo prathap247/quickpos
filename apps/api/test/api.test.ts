@@ -132,6 +132,18 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual(stock, [{ quantity: 1, reason: 'refund' }]);
   });
 
+  test('closed shifts sync idempotently (shared example)', async () => {
+    const shift = JSON.parse(readFileSync(new URL('../../../packages/core-spec/sync-shift.example.json', import.meta.url), 'utf8'));
+    for (let i = 0; i < 2; i++) {
+      const r = await app.inject({ method: 'POST', url: '/v1/sync/shifts', headers: h, payload: { shifts: [shift] } });
+      assert.equal(r.statusCode, 200, r.body);
+    }
+    const row = (await pool.query('SELECT staff_name, counted_cash_cents, expected_cash_cents, note FROM shifts WHERE id = $1', [shift.id])).rows[0];
+    assert.deepEqual(row, { staff_name: 'Sam', counted_cash_cents: 34550, expected_cash_cents: 34560, note: '10c short' });
+    const other = await app.inject({ method: 'POST', url: '/v1/sync/shifts', headers: { 'x-store-id': 'other' }, payload: { shifts: [shift] } });
+    assert.equal(other.statusCode, 409);
+  });
+
   test('accepts the register\'s sale payload (shared example)', async () => {
     const sale = JSON.parse(readFileSync(new URL('../../../packages/core-spec/sync-sale.example.json', import.meta.url), 'utf8'));
     const r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });

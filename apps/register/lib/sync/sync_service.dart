@@ -1,0 +1,250 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../data/product_repository.dart';
+import 'api_client.dart';
+
+class SyncConfig {
+  const SyncConfig(this.url, this.storeId);
+  final String url;
+  final String storeId;
+}
+
+class SyncStatus {
+  const SyncStatus({
+    this.configured = false,
+    this.running = false,
+    this.pending = 0,
+    this.failed = 0,
+    this.lastSuccess,
+    this.error,
+  });
+  final bool configured;
+  final bool running;
+
+  /// Outbox rows waiting to send, and rows the server refused.
+  final int pending;
+  final int failed;
+  final DateTime? lastSuccess;
+  final String? error;
+
+  SyncStatus copyWith({bool? configured, bool? running, int? pending, int? failed, DateTime? lastSuccess, String? error, bool clearError = false}) =>
+      SyncStatus(
+        configured: configured ?? this.configured,
+        running: running ?? this.running,
+        pending: pending ?? this.pending,
+        failed: failed ?? this.failed,
+        lastSuccess: lastSuccess ?? this.lastSuccess,
+        error: clearError ? null : error ?? this.error,
+      );
+}
+
+/// Keeps the register and the API in step. Sales, shifts and products made
+/// here wait in the outbox and are sent in order; product changes are pulled
+/// from a cursor. Selling never waits for this: the register works offline
+/// and catches up when the server is back.
+class SyncService {
+  SyncService({
+    required this.db,
+    required this.products,
+    ApiClient Function(SyncConfig)? clientFor,
+    DateTime Function()? clock,
+    this.batchSize = 100,
+    this.pullLimit = 500,
+  })  : _clientFor = clientFor ?? ((c) => ApiClient(baseUrl: c.url, storeId: c.storeId)),
+        _clock = clock ?? DateTime.now;
+
+  final Database db;
+  final ProductRepository products;
+  final ApiClient Function(SyncConfig) _clientFor;
+  final DateTime Function() _clock;
+  final int batchSize;
+  final int pullLimit;
+
+  final status = ValueNotifier(const SyncStatus());
+  Future<SyncStatus>? _running;
+  Timer? _timer;
+  DateTime _nextRun = DateTime.fromMillisecondsSinceEpoch(0);
+  int _failures = 0;
+
+  // --- settings ---------------------------------------------------------
+
+  Future<String?> _setting(String key) async {
+    final r = await db.query('settings', where: 'key = ?', whereArgs: [key]);
+    return r.isEmpty ? null : r.first['value'] as String;
+  }
+
+  Future<void> _set(String key, String? value) => value == null
+      ? db.delete('settings', where: 'key = ?', whereArgs: [key])
+      : db.insert('settings', {'key': key, 'value': value}, conflictAlgorithm: ConflictAlgorithm.replace);
+
+  Future<SyncConfig?> config() async {
+    final url = await _setting('api_url');
+    final store = await _setting('store_id');
+    return url == null || store == null ? null : SyncConfig(url, store);
+  }
+
+  /// Saves the server address and store. A different server or store
+  /// starts the product pull from the beginning.
+  Future<void> saveConfig(SyncConfig? c) async {
+    final old = await config();
+    await _set('api_url', c?.url.trim());
+    await _set('store_id', c?.storeId.trim());
+    if (old?.url != c?.url || old?.storeId != c?.storeId) await _set('product_cursor', null);
+    _failures = 0;
+    _nextRun = DateTime.fromMillisecondsSinceEpoch(0);
+    await refreshCounts();
+  }
+
+  /// Checks the server answers, without changing anything.
+  Future<String?> test(SyncConfig c) async {
+    final client = _clientFor(c);
+    try {
+      await client.health();
+      await client.products(limit: 1);
+      return null;
+    } on ApiException catch (e) {
+      return e.toString();
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> refreshCounts() async {
+    final r = (await db.rawQuery('''SELECT
+        COALESCE(SUM(CASE WHEN sent_at IS NULL AND error IS NULL THEN 1 ELSE 0 END), 0) AS p,
+        COALESCE(SUM(CASE WHEN sent_at IS NULL AND error IS NOT NULL THEN 1 ELSE 0 END), 0) AS f
+      FROM outbox'''))
+        .first;
+    final last = await _setting('last_sync');
+    status.value = status.value.copyWith(
+      configured: await config() != null,
+      pending: r['p'] as int,
+      failed: r['f'] as int,
+      lastSuccess: last == null ? null : DateTime.parse(last),
+    );
+  }
+
+  // --- running ------------------------------------------------------------
+
+  /// Runs in the background: every [every], plus soon after [nudge].
+  /// Failures back off from 30 seconds up to 10 minutes.
+  void start({Duration every = const Duration(seconds: 15)}) {
+    _timer?.cancel();
+    _timer = Timer.periodic(every, (_) {
+      if (!_clock().isBefore(_nextRun)) syncNow();
+    });
+    refreshCounts();
+    syncNow();
+  }
+
+  void stop() => _timer?.cancel();
+
+  /// Something new is in the outbox: send it at the next tick.
+  void nudge() {
+    if (_failures == 0) _nextRun = _clock();
+    refreshCounts();
+  }
+
+  /// One full round: push the outbox, then pull products. Safe to call
+  /// while a round is running; it joins that round.
+  Future<SyncStatus> syncNow() => _running ??= _round().whenComplete(() => _running = null);
+
+  Future<SyncStatus> _round() async {
+    final c = await config();
+    if (c == null) {
+      await refreshCounts();
+      return status.value;
+    }
+    status.value = status.value.copyWith(running: true, configured: true);
+    final client = _clientFor(c);
+    try {
+      await _push(client);
+      await _pull(client);
+      final now = _clock();
+      await _set('last_sync', now.toUtc().toIso8601String());
+      _failures = 0;
+      _nextRun = now.add(const Duration(minutes: 1));
+      status.value = status.value.copyWith(clearError: true);
+    } on ApiException catch (e) {
+      _failures++;
+      final wait = Duration(seconds: min(600, 30 * pow(2, _failures - 1).toInt()));
+      _nextRun = _clock().add(wait);
+      status.value = status.value.copyWith(error: e.toString());
+    } finally {
+      client.close();
+      status.value = status.value.copyWith(running: false);
+      await refreshCounts();
+    }
+    return status.value;
+  }
+
+  Future<void> _push(ApiClient client) async {
+    while (true) {
+      final rows = await db.query('outbox',
+          where: 'sent_at IS NULL AND error IS NULL', orderBy: 'seq', limit: batchSize);
+      if (rows.isEmpty) return;
+      // Consecutive rows of one kind go together, keeping outbox order.
+      final kind = rows.first['kind'] as String;
+      final batch = rows.takeWhile((r) => r['kind'] == kind).toList();
+      try {
+        await client.push(kind, [for (final r in batch) jsonDecode(r['payload'] as String) as Map<String, dynamic>]);
+        await _markSent(batch);
+      } on ApiException catch (e) {
+        if (!e.rejected) rethrow;
+        // One bad row must not hold up the rest: send one at a time and
+        // park the ones the server refuses.
+        for (final r in batch) {
+          try {
+            await client.push(kind, [jsonDecode(r['payload'] as String) as Map<String, dynamic>]);
+            await _markSent([r]);
+          } on ApiException catch (e) {
+            if (!e.rejected) rethrow;
+            await db.update('outbox', {'error': e.toString(), 'attempts': (r['attempts'] as int) + 1},
+                where: 'seq = ?', whereArgs: [r['seq']]);
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _markSent(List<Map<String, Object?>> rows) async {
+    final at = _clock().toUtc().toIso8601String();
+    final b = db.batch();
+    for (final r in rows) {
+      b.update('outbox', {'sent_at': at}, where: 'seq = ?', whereArgs: [r['seq']]);
+    }
+    await b.commit(noResult: true);
+  }
+
+  Future<void> _pull(ApiClient client) async {
+    final limit = pullLimit;
+    var cursor = await _setting('product_cursor');
+    while (true) {
+      final page = await client.products(since: cursor, limit: limit);
+      if (page.length > 0) await products.applyFromServer(page.active, page.inactiveIds);
+      if (page.cursor != null && page.cursor != cursor) {
+        cursor = page.cursor;
+        await _set('product_cursor', cursor);
+      }
+      if (page.length < limit) return;
+    }
+  }
+
+  /// Puts refused rows back in the queue, after the data was fixed.
+  Future<void> retryFailed() async {
+    await db.update('outbox', {'error': null}, where: 'sent_at IS NULL AND error IS NOT NULL');
+    nudge();
+  }
+
+  /// Refused rows with their error, for the sync screen.
+  Future<List<(String kind, String error)>> failures() async => [
+        for (final r in await db.query('outbox',
+            columns: ['kind', 'error'], where: 'sent_at IS NULL AND error IS NOT NULL', orderBy: 'seq', limit: 50))
+          (r['kind'] as String, r['error'] as String)
+      ];
+}
