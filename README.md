@@ -83,7 +83,7 @@ M5 sync with the API (cloud icon in the top bar):
 - Checked end to end against the real API: a product push, a split cash/card sale and a refund arrive with stock moved.
 - The browser preview has no server, so sync is off there.
 
-Not yet: API login (the store ID header is not security; keep the API private until auth lands),  the outbox to the API (M5), store details from settings (a demo store is used).
+Not yet: API login (the store ID header is not security; keep the API private until auth lands), and store details from settings (a demo store is used).
 
 ## Previews on your phone
 
