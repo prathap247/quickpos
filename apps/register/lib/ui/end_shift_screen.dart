@@ -154,6 +154,7 @@ class _EndShiftScreenState extends State<EndShiftScreen> {
         );
     return ListView(children: [
       row('Sales', '${totals.saleCount}  ·  ${formatCents(totals.salesCents)}'),
+      if (totals.refundCount > 0) row('Refunds (${totals.refundCount})', formatCents(-totals.refundCents)),
       for (final t in Tender.values)
         if ((totals.byTender[t.name] ?? 0) != 0)
           row('  ${t.label}', formatCents(totals.byTender[t.name]!)),

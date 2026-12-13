@@ -13,6 +13,7 @@ import 'line_edit_dialog.dart';
 import 'payment_screen.dart';
 import 'product_edit_screen.dart';
 import 'products_screen.dart';
+import 'sales_history_screen.dart';
 import 'shift_gate.dart';
 import 'staff_screen.dart';
 import 'theme.dart';
@@ -221,6 +222,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
       appBar: AppBar(
         title: const Text('QuickPOS'),
         actions: [
+          IconButton(
+            key: const Key('open-sales'),
+            tooltip: 'Sales and returns',
+            icon: const Icon(Icons.receipt_long_outlined),
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => SalesHistoryScreen(services: widget.services, session: widget.session)));
+              _queryFocus.requestFocus();
+            },
+          ),
           IconButton(
             key: const Key('open-products'),
             tooltip: 'Products',

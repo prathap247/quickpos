@@ -15,6 +15,7 @@ const SaleLine = z.object({
   shelfPriceCents: int.min(0),
   costCents: int.min(0),
   gstFree: z.boolean(),
+  originalLineId: z.string().max(64).nullish(),
 });
 
 const Payment = z.object({
@@ -31,6 +32,8 @@ export const SaleInput = z.object({
   id: z.string().min(1).max(64),
   registerId: z.string().min(1).max(64),
   shiftId: z.string().max(64).nullish(),
+  originalSaleId: z.string().max(64).nullish(),
+  approvedBy: z.string().max(64).nullish(),
   status: z.enum(['completed', 'voided', 'refund']),
   createdAt: z.iso.datetime({ offset: true }),
   roundingCents: int.min(-2).max(2).default(0),
@@ -69,9 +72,11 @@ export const syncRoutes =
         for (const s of body.data.sales) {
           const t = saleTotals(s);
           const ins = await client.query(
-            `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING`,
-            [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt],
+            `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at,
+                                original_sale_id, approved_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
+            [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt,
+             s.originalSaleId ?? null, s.approvedBy ?? null],
           );
           if (ins.rowCount === 0) {
             duplicates.push(s.id);
@@ -79,9 +84,11 @@ export const syncRoutes =
           }
           for (const l of s.lines) {
             await client.query(
-              `INSERT INTO sale_lines (id, sale_id, product_id, name, quantity, unit_price_cents, shelf_price_cents, cost_cents, gst_free)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-              [l.id, s.id, l.productId, l.name, l.quantity, l.unitPriceCents, l.shelfPriceCents, l.costCents, l.gstFree],
+              `INSERT INTO sale_lines (id, sale_id, product_id, name, quantity, unit_price_cents, shelf_price_cents, cost_cents, gst_free,
+                                       original_line_id)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+              [l.id, s.id, l.productId, l.name, l.quantity, l.unitPriceCents, l.shelfPriceCents, l.costCents, l.gstFree,
+               l.originalLineId ?? null],
             );
             if (s.status !== 'voided') {
               // Stock moves only for products this store knows about.

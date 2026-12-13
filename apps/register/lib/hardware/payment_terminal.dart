@@ -23,6 +23,9 @@ abstract class PaymentTerminal {
   /// Purchase. [reference] is unique per attempt so the terminal provider
   /// can tell attempts apart. [moto] keys a phone order on the pin pad.
   Future<TerminalResult> purchase({required int amountCents, required String reference, bool moto = false});
+
+  /// Refund to the customer's card. Same rules: one answer, no auto retry.
+  Future<TerminalResult> refund({required int amountCents, required String reference});
 }
 
 /// Stands in for a real card machine. With [auto] set every purchase ends
@@ -47,6 +50,10 @@ class SimulatedTerminal implements PaymentTerminal {
     final c = _pending;
     if (c != null && !c.isCompleted) c.complete(outcome);
   }
+
+  @override
+  Future<TerminalResult> refund({required int amountCents, required String reference}) =>
+      purchase(amountCents: amountCents, reference: reference);
 
   @override
   Future<TerminalResult> purchase({required int amountCents, required String reference, bool moto = false}) async {

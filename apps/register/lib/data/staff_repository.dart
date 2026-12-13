@@ -62,8 +62,10 @@ class MemoryShiftRepository implements ShiftRepository {
 
   @override
   Future<ShiftTotals> totals(String shiftId) async {
-    final mine = sales.sales.where((s) => s.shiftId == shiftId);
-    final pays = mine.expand((s) => s.payments);
+    final all = sales.sales.where((s) => s.shiftId == shiftId);
+    final mine = all.where((s) => !s.isRefund);
+    final refunds = all.where((s) => s.isRefund);
+    final pays = all.expand((s) => s.payments);
     final byTender = <String, int>{};
     for (final p in pays) {
       byTender[p.tender.name] = (byTender[p.tender.name] ?? 0) + p.amountCents;
@@ -74,6 +76,8 @@ class MemoryShiftRepository implements ShiftRepository {
       cashCents: pays.where((p) => p.inDrawer).fold(0, (t, p) => t + p.amountCents),
       byTender: byTender,
       manualCardCount: pays.where((p) => p.confirmedManually).length,
+      refundCount: refunds.length,
+      refundCents: refunds.fold(0, (t, s) => t - s.totalCents),
     );
   }
 }
@@ -162,7 +166,12 @@ class SqliteShiftRepository implements ShiftRepository {
   @override
   Future<ShiftTotals> totals(String shiftId) async {
     final s = (await _db.rawQuery(
-            'SELECT COUNT(*) AS n, COALESCE(SUM(total_cents), 0) AS t FROM sales WHERE shift_id = ?', [shiftId]))
+            // No FILTER clause: older Android system SQLite lacks it.
+            '''SELECT COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS n,
+                      COALESCE(SUM(CASE WHEN status = 'completed' THEN total_cents ELSE 0 END), 0) AS t,
+                      COALESCE(SUM(CASE WHEN status = 'refund' THEN 1 ELSE 0 END), 0) AS rn,
+                      COALESCE(-SUM(CASE WHEN status = 'refund' THEN total_cents ELSE 0 END), 0) AS rt
+               FROM sales WHERE shift_id = ?''', [shiftId]))
         .first;
     final rows = await _db.rawQuery(
         '''SELECT p.tender, SUM(p.amount_cents) AS amount, SUM(p.confirmed_manually) AS manual
@@ -176,6 +185,8 @@ class SqliteShiftRepository implements ShiftRepository {
       cashCents: byTender['cash'] ?? 0,
       byTender: byTender,
       manualCardCount: rows.fold(0, (t, r) => t + (r['manual'] as int)),
+      refundCount: s['rn'] as int,
+      refundCents: s['rt'] as int,
     );
   }
 }
