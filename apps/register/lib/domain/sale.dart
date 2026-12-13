@@ -2,9 +2,18 @@ import 'dart:convert';
 
 import 'basket.dart';
 
-/// Payment types. Only cash works in M2; card, transfer and delivery
-/// platforms arrive with M4.
-enum Tender { cash, card, transfer, ubereats, doordash }
+/// Ways a sale can be paid. Uber Eats and DoorDash orders are paid by the
+/// platform, which settles to the shop's bank separately.
+enum Tender {
+  cash('Cash'),
+  card('Card'),
+  transfer('Bank transfer'),
+  ubereats('Uber Eats'),
+  doordash('DoorDash');
+
+  const Tender(this.label);
+  final String label;
+}
 
 class SalePayment {
   const SalePayment({
@@ -14,6 +23,9 @@ class SalePayment {
     this.tenderedCents,
     this.changeCents = 0,
     this.reference,
+    this.cardLabel,
+    this.moto = false,
+    this.confirmedManually = false,
   });
 
   final String id;
@@ -25,7 +37,18 @@ class SalePayment {
   /// Cash physically handed over, and change given back.
   final int? tenderedCents;
   final int changeCents;
+  /// Card: auth code. Transfer: bank reference. Delivery: order number.
   final String? reference;
+
+  /// Card scheme or type the terminal reported, such as "Visa".
+  final String? cardLabel;
+
+  /// Phone order keyed on the pin pad (mail order / telephone order).
+  final bool moto;
+
+  /// The card machine lost connection and the cashier confirmed from the
+  /// machine's screen or slip that it was approved. Checked at settlement.
+  final bool confirmedManually;
 
   bool get inDrawer => tender == Tender.cash;
 }
@@ -125,6 +148,9 @@ class CompletedSale {
               'tender': p.tender.name,
               'amountCents': p.amountCents,
               'reference': p.reference,
+              if (p.cardLabel != null) 'cardLabel': p.cardLabel,
+              if (p.moto) 'moto': true,
+              if (p.confirmedManually) 'confirmedManually': true,
             }
         ],
       };

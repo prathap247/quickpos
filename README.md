@@ -15,7 +15,7 @@ The register keeps selling when the internet drops. Every amount of money is an 
 
 Planned: `apps/backoffice` (owner web app) from M1 part 2.
 
-## Status: M1 catalogue, M2 cash sale, M3 staff and shifts
+## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments
 
 Working now in the register:
 
@@ -52,7 +52,18 @@ M3 staff and shifts:
 - **End shift**: count the drawer blind first, then see opening float + cash from sales = expected, counted, and Over, Short or Balanced, with a note. Closing saves the shift, queues it for the API and prints a shift report.
 - **Staff** screen: managers add cashiers and reset their PINs; the owner manages everyone. Staff can be set to not log in.
 
-Not yet: card and other tenders (M4), sending the outbox to the API (M5), store details from settings (a demo store is used).
+M4 payments:
+
+- Pay opens one payment screen with **Cash, Card, Bank transfer, Uber Eats and DoorDash**. Payments can be **split**: cash handed over that does not cover the rest is taken as part payment, and card or transfer can be for part of the amount.
+- Only cash that settles the sale is rounded to 5c; card, transfer and delivery pay exact cents. Once money is taken the sale must be finished.
+- **Card** goes to the card machine through the `PaymentTerminal` interface. Approved: the auth code and card type go on the receipt. Declined: the cashier chooses Try again or another method. Nothing retries by itself, so it never loops or double-charges.
+- **Card machine not responding / connection lost**: the cashier checks the machine's screen or slip and presses "It says APPROVED" (optional auth code) or "Not approved". Hand-confirmed payments are flagged on the receipt, the shift report and in sync, for checking against the terminal settlement.
+- **Phone orders (MOTO)**: switch on "Phone order" to key the card on the card machine.
+- **Bank transfer**: amount and optional reference, confirmed once the money shows in the bank app. **Uber Eats / DoorDash**: needs the order number; kept out of the drawer and shown separately on the shift report.
+- The terminal is simulated for now (the preview shows Approve, Decline and Lose connection buttons). A real integration (for example Linkly Cloud) is a new `PaymentTerminal` implementation.
+- Shift report and end-of-shift check list takings by tender; expected cash uses cash only.
+
+Not yet: sending the outbox to the API (M5), store details from settings (a demo store is used).
 
 ## Previews on your phone
 
@@ -142,6 +153,6 @@ More detail in [docs/architecture.md](docs/architecture.md).
 | **M1 Catalogue** | ✅ product list, scan/search, basket with cost/sell/profit, add/edit products, CSV/Excel import. Next: register pulls products from the API |
 | M2 Register core | ✅ cash payment with denominations 5c to $100, receipt, save sale + outbox. Next: park/recall |
 | M3 Staff and shifts | ✅ PIN login, roles, clock in/out with float count, blind till count and shift report. Next: auto-lock, manager PIN for overrides, API login |
-| M4 Payments | Linkly card terminal adapter with manual-confirm on lost connection, transfer, Uber Eats/DoorDash tenders |
+| M4 Payments | ✅ split payments; card (simulated terminal) with manual confirm on lost connection, MOTO, transfer, Uber Eats/DoorDash. Next: real terminal adapter (Linkly Cloud) for the pilot |
 | M5 Sync and reports | Outbox push, daily sales, settlement and day lock |
 | M6–M8 | Stock control, offers and member pricing (never below cost), history, returns, polish |

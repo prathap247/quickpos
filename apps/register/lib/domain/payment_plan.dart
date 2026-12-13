@@ -1,0 +1,58 @@
+import '../core/cash.dart';
+import 'sale.dart';
+
+/// The payments taken so far for one sale, possibly split across tenders.
+/// Card, transfer and delivery pay exact cents. Cash that settles the rest
+/// is rounded to 5c; cash handed over as part payment is not.
+class PaymentPlan {
+  PaymentPlan(this.totalCents);
+  final int totalCents;
+  final List<SalePayment> payments = [];
+  int roundingCents = 0;
+
+  int get paidCents => payments.fold(0, (s, p) => s + p.amountCents);
+  int get remainingCents => totalCents + roundingCents - paidCents;
+  bool get isPaid => payments.isNotEmpty && remainingCents == 0;
+
+  /// What cash would settle the rest: the remaining amount rounded to 5c.
+  CashDue get cashDue => CashDue(remainingCents);
+
+  /// Cash handed over. Enough to settle: rounding and change apply.
+  /// Less: taken as a part payment, the rest still to pay.
+  SalePayment addCash(String id, int tenderedCents) {
+    if (isPaid) throw StateError('already paid');
+    if (tenderedCents <= 0) throw ArgumentError.value(tenderedCents, 'tenderedCents');
+    final due = cashDue;
+    final SalePayment p;
+    if (tenderedCents >= due.dueCents) {
+      roundingCents += due.roundingCents;
+      p = SalePayment(
+        id: id,
+        tender: Tender.cash,
+        amountCents: due.dueCents,
+        tenderedCents: tenderedCents,
+        changeCents: tenderedCents - due.dueCents,
+      );
+    } else {
+      p = SalePayment(id: id, tender: Tender.cash, amountCents: tenderedCents, tenderedCents: tenderedCents);
+    }
+    payments.add(p);
+    return p;
+  }
+
+  /// Settles cash when the rest rounds to nothing (1c or 2c left).
+  void settleRounding() {
+    final due = cashDue;
+    if (due.dueCents == 0 && remainingCents != 0) roundingCents += due.roundingCents;
+  }
+
+  /// Card, bank transfer or delivery platform, for at most what is left.
+  SalePayment add(SalePayment p) {
+    if (p.tender == Tender.cash) throw ArgumentError('use addCash');
+    if (p.amountCents <= 0 || p.amountCents > remainingCents) {
+      throw ArgumentError.value(p.amountCents, 'amountCents', 'must be 1..$remainingCents');
+    }
+    payments.add(p);
+    return p;
+  }
+}

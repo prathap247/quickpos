@@ -5,6 +5,10 @@ library;
 
 import 'dart:async';
 
+import 'payment_terminal.dart';
+
+export 'payment_terminal.dart';
+
 /// Produces scanned barcodes. Most USB and Bluetooth scanners act as a
 /// keyboard ("keyboard wedge"); others need a serial or SDK driver.
 abstract class BarcodeScanner {
@@ -101,7 +105,9 @@ class HardwareKit {
     ReceiptPrinter? printer,
     CashDrawer? drawer,
     Scale? scale,
-  })  : scanner = scanner ?? KeyboardWedgeScanner(),
+    PaymentTerminal? terminal,
+  })  : terminal = terminal ?? SimulatedTerminal(),
+        scanner = scanner ?? KeyboardWedgeScanner(),
         printer = printer ?? LogReceiptPrinter(),
         drawer = drawer ?? NoCashDrawer(),
         scale = scale ?? NoScale();
@@ -110,4 +116,8 @@ class HardwareKit {
   final ReceiptPrinter printer;
   final CashDrawer drawer;
   final Scale scale;
+
+  /// The card machine. Simulated until a real integration (Linkly Cloud,
+  /// Tyro, Square) is chosen for the pilot shop.
+  final PaymentTerminal terminal;
 }

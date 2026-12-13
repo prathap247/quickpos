@@ -90,6 +90,28 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(stock.q, -2);
   });
 
+  test('split card and cash payments keep their card details', async () => {
+    const sale = {
+      id: '0193c0de-0000-7000-8000-000000000002',
+      registerId: 'reg-1',
+      status: 'completed',
+      createdAt: '2026-12-12T11:00:00+11:00',
+      lines: [{ id: 'l2', productId: 'p-cola', name: 'Cola', quantity: 1, unitPriceCents: 352, shelfPriceCents: 352, costCents: 160, gstFree: false }],
+      payments: [
+        { id: 'pay2', tender: 'cash', amountCents: 200 },
+        { id: 'pay3', tender: 'card', amountCents: 152, reference: '445566', cardLabel: 'Visa', confirmedManually: true },
+      ],
+    };
+    const r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });
+    assert.equal(r.statusCode, 200, r.body);
+    const rows = (await pool.query(
+      'SELECT id, tender, in_drawer, card_label, moto, confirmed_manually FROM payments WHERE sale_id = $1 ORDER BY id', [sale.id])).rows;
+    assert.deepEqual(rows, [
+      { id: 'pay2', tender: 'cash', in_drawer: true, card_label: null, moto: false, confirmed_manually: false },
+      { id: 'pay3', tender: 'card', in_drawer: false, card_label: 'Visa', moto: false, confirmed_manually: true },
+    ]);
+  });
+
   test('accepts the register\'s sale payload (shared example)', async () => {
     const sale = JSON.parse(readFileSync(new URL('../../../packages/core-spec/sync-sale.example.json', import.meta.url), 'utf8'));
     const r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });

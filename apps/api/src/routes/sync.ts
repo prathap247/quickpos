@@ -22,6 +22,9 @@ const Payment = z.object({
   tender: z.enum(['cash', 'card', 'transfer', 'ubereats', 'doordash']),
   amountCents: int,
   reference: z.string().max(200).nullish(),
+  cardLabel: z.string().max(40).nullish(),
+  moto: z.boolean().default(false),
+  confirmedManually: z.boolean().default(false),
 });
 
 export const SaleInput = z.object({
@@ -91,8 +94,10 @@ export const syncRoutes =
           }
           for (const p of s.payments) {
             await client.query(
-              `INSERT INTO payments (id, sale_id, tender, amount_cents, in_drawer, reference) VALUES ($1,$2,$3,$4,$5,$6)`,
-              [p.id, s.id, p.tender, p.amountCents, p.tender === 'cash', p.reference ?? null],
+              `INSERT INTO payments (id, sale_id, tender, amount_cents, in_drawer, reference, card_label, moto, confirmed_manually)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+              [p.id, s.id, p.tender, p.amountCents, p.tender === 'cash', p.reference ?? null,
+               p.cardLabel ?? null, p.moto, p.confirmedManually],
             );
           }
           accepted.push(s.id);

@@ -99,7 +99,7 @@ void main() {
     await tester.tap(find.byKey(const Key('pay')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Cash payment'), findsOneWidget);
+    expect(find.text('Payment'), findsOneWidget);
     final complete = find.byKey(const Key('complete-sale'));
     expect(tester.widget<FilledButton>(complete).onPressed, isNull);
     await tester.tap(find.byKey(const Key('tender-500')));

@@ -1,5 +1,6 @@
 import '../core/cash.dart';
 import '../core/money.dart';
+import '../domain/sale.dart';
 import '../domain/shift.dart';
 import '../domain/store.dart';
 import '../hardware/hardware.dart';
@@ -26,6 +27,13 @@ class ShiftReportBuilder {
     out.add(rule);
     lr('Sales', '${totals.saleCount}');
     lr('Sales total', formatCents(totals.salesCents));
+    for (final t in Tender.values) {
+      final amount = totals.byTender[t.name];
+      if (amount != null && amount != 0) lr('  ${t.label}', formatCents(amount));
+    }
+    if (totals.manualCardCount > 0) {
+      lr('  Card confirmed by staff', '${totals.manualCardCount}');
+    }
     out.add(rule);
     lr('Opening float', formatCents(shift.floatCents));
     lr('Cash from sales', formatCents(totals.cashCents));

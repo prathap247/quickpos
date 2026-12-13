@@ -63,10 +63,17 @@ class MemoryShiftRepository implements ShiftRepository {
   @override
   Future<ShiftTotals> totals(String shiftId) async {
     final mine = sales.sales.where((s) => s.shiftId == shiftId);
+    final pays = mine.expand((s) => s.payments);
+    final byTender = <String, int>{};
+    for (final p in pays) {
+      byTender[p.tender.name] = (byTender[p.tender.name] ?? 0) + p.amountCents;
+    }
     return ShiftTotals(
       saleCount: mine.length,
       salesCents: mine.fold(0, (t, s) => t + s.totalCents),
-      cashCents: mine.expand((s) => s.payments).where((p) => p.inDrawer).fold(0, (t, p) => t + p.amountCents),
+      cashCents: pays.where((p) => p.inDrawer).fold(0, (t, p) => t + p.amountCents),
+      byTender: byTender,
+      manualCardCount: pays.where((p) => p.confirmedManually).length,
     );
   }
 }
@@ -157,11 +164,18 @@ class SqliteShiftRepository implements ShiftRepository {
     final s = (await _db.rawQuery(
             'SELECT COUNT(*) AS n, COALESCE(SUM(total_cents), 0) AS t FROM sales WHERE shift_id = ?', [shiftId]))
         .first;
-    final c = (await _db.rawQuery(
-            '''SELECT COALESCE(SUM(p.amount_cents), 0) AS c FROM payments p
-               JOIN sales s ON s.id = p.sale_id WHERE s.shift_id = ? AND p.in_drawer = 1''',
-            [shiftId]))
-        .first;
-    return ShiftTotals(saleCount: s['n'] as int, salesCents: s['t'] as int, cashCents: c['c'] as int);
+    final rows = await _db.rawQuery(
+        '''SELECT p.tender, SUM(p.amount_cents) AS amount, SUM(p.confirmed_manually) AS manual
+           FROM payments p JOIN sales s ON s.id = p.sale_id
+           WHERE s.shift_id = ? GROUP BY p.tender''',
+        [shiftId]);
+    final byTender = {for (final r in rows) r['tender'] as String: r['amount'] as int};
+    return ShiftTotals(
+      saleCount: s['n'] as int,
+      salesCents: s['t'] as int,
+      cashCents: byTender['cash'] ?? 0,
+      byTender: byTender,
+      manualCardCount: rows.fold(0, (t, r) => t + (r['manual'] as int)),
+    );
   }
 }

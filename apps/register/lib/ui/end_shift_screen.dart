@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/money.dart';
+import '../domain/sale.dart';
 import '../domain/shift.dart';
 import '../hardware/hardware.dart';
 import '../receipt/shift_report.dart';
@@ -153,6 +154,11 @@ class _EndShiftScreenState extends State<EndShiftScreen> {
         );
     return ListView(children: [
       row('Sales', '${totals.saleCount}  ·  ${formatCents(totals.salesCents)}'),
+      for (final t in Tender.values)
+        if ((totals.byTender[t.name] ?? 0) != 0)
+          row('  ${t.label}', formatCents(totals.byTender[t.name]!)),
+      if (totals.manualCardCount > 0)
+        row('  Card confirmed by staff', '${totals.manualCardCount}', style: TextStyle(color: lossColor)),
       const Divider(),
       row('Opening float', formatCents(widget.shift.floatCents)),
       row('Cash from sales', formatCents(totals.cashCents)),
