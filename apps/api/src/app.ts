@@ -1,27 +1,42 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import type pg from 'pg';
+import { authRoutes, deviceAuth } from './auth/routes.js';
 import { productRoutes } from './routes/products.js';
 import { syncRoutes } from './routes/sync.js';
 
 export interface AppDeps {
   pool: pg.Pool;
   logger?: boolean;
+  /** Behind a proxy (Railway, Azure): use X-Forwarded-For for the client address. */
+  trustProxy?: boolean;
 }
 
 /**
- * Builds the API. Auth is not in yet (M3): every request is scoped to the
- * store named in the x-store-id header so the data model is multi-store
- * from day one.
+ * Builds the API. Tills authenticate with a device key; the store is taken
+ * from the key, never from the request.
  */
-export function buildApp({ pool, logger = true }: AppDeps): FastifyInstance {
-  const app = Fastify({ logger });
+export function buildApp({ pool, logger = true, trustProxy = false }: AppDeps): FastifyInstance {
+  const app = Fastify({
+    logger: logger && { redact: ['req.headers.authorization', 'req.body.password'] },
+    trustProxy,
+    bodyLimit: 5 * 1024 * 1024,
+  });
+  app.decorateRequest('storeId', '');
+  app.decorateRequest('deviceId', '');
 
   app.get('/health', async () => {
     await pool.query('SELECT 1');
     return { ok: true };
   });
 
-  app.register(productRoutes(pool), { prefix: '/v1' });
-  app.register(syncRoutes(pool), { prefix: '/v1' });
+  app.register(authRoutes(pool), { prefix: '/v1' });
+  app.register(
+    async (api) => {
+      api.addHook('onRequest', deviceAuth(pool));
+      api.register(productRoutes(pool));
+      api.register(syncRoutes(pool));
+    },
+    { prefix: '/v1' },
+  );
   return app;
 }

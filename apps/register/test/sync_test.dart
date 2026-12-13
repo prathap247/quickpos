@@ -23,6 +23,7 @@ const cola = Product(id: 'cola', name: 'Cola 1.25L', priceCents: 352, costCents:
 /// Enough of apps/api to sync against, in memory.
 class FakeApi {
   bool up = true;
+  String key = 'key-1';
   final calls = <String>[];
   final sales = <String, Map>{};
   final shifts = <String, Map>{};
@@ -32,8 +33,16 @@ class FakeApi {
 
   late final client = MockClient((req) async {
     if (!up) throw const SocketException('connection refused');
-    expect(req.headers['x-store-id'], 'store-1');
     final path = req.url.path;
+    if (path == '/v1/auth/register-device') {
+      final b = jsonDecode(req.body) as Map;
+      calls.add('POST $path');
+      if (b['password'] != 'right password') return http.Response('{"error":"Email or password is wrong"}', 401);
+      return http.Response(jsonEncode({'deviceId': 'dev-1', 'deviceKey': key, 'storeId': 'store-1', 'storeName': 'Test Mart'}), 200);
+    }
+    if (path != '/health' && req.headers['authorization'] != 'Bearer $key') {
+      return http.Response('{"error":"not connected"}', 401);
+    }
     calls.add('${req.method} $path${req.url.hasQuery ? '?${req.url.query}' : ''}');
     Map body() => jsonDecode(req.body) as Map;
     http.Response ok(Object o) => http.Response(jsonEncode(o), 200);
@@ -95,7 +104,7 @@ void main() {
     sync = SyncService(
       db: db,
       products: products,
-      clientFor: (c) => ApiClient(baseUrl: c.url, storeId: c.storeId, client: api.client),
+      clientFor: (url, key) => ApiClient(baseUrl: url, deviceKey: key, client: api.client),
       clock: () => now,
       batchSize: 2,
       pullLimit: 2,
@@ -117,7 +126,7 @@ void main() {
   });
 
   test('offline: keeps the sale, backs off, sends it when the server is back', () async {
-    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
     await sell('a');
     api.up = false;
     var s = await sync.syncNow();
@@ -137,7 +146,7 @@ void main() {
   });
 
   test('outbox goes in order and in batches to the right endpoints', () async {
-    await sync.saveConfig(const SyncConfig('https://api.test/', 'store-1'));
+    await sync.saveConfig(const SyncConfig('https://api.test/', 'key-1', storeId: 'store-1'));
     await sell('a');
     await sell('b');
     await sell('c');
@@ -163,7 +172,7 @@ void main() {
   });
 
   test('a refused sale is parked and does not block the others', () async {
-    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
     await sell('a');
     await sell('b');
     final bad = (await db.query('outbox', orderBy: 'seq')).first;
@@ -189,7 +198,7 @@ void main() {
       apiProduct('p2', '2026-12-13T01:00:00.000002Z'),
       {...apiProduct('cola', '2026-12-13T01:00:00.000003Z', price: 375), 'barcodes': ['9300675024235']},
     ]);
-    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
     await sync.syncNow();
     expect(api.calls.where((c) => c.startsWith('GET /v1/products')).length, 2);
     expect((await products.findByBarcode('bc-p2'))?.name, 'Item p2');
@@ -206,16 +215,38 @@ void main() {
 
   test('changing the store starts the product pull again', () async {
     api.serverProducts.add(apiProduct('p1', '2026-12-13T01:00:00.000001Z'));
-    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
     await sync.syncNow();
-    await sync.saveConfig(const SyncConfig('https://api.test', 'store-1'));
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
     api.calls.clear();
     await sync.syncNow();
     expect(api.calls.single, contains('since='));
-    await sync.saveConfig(const SyncConfig('https://api2.test', 'store-1'));
+    await sync.saveConfig(const SyncConfig('https://api2.test', 'key-1', storeId: 'store-1'));
     api.calls.clear();
     await sync.syncNow();
     expect(api.calls.single, isNot(contains('since=')));
+  });
+
+  test('connect: owner signs in once, only the key is kept', () async {
+    expect(await sync.connect(url: 'https://api.test', email: 'o@x', password: 'wrong', deviceName: 'Till 1'),
+        'Email or password is wrong');
+    expect(await sync.config(), isNull);
+    expect(await sync.connect(url: 'https://api.test', email: 'o@x', password: 'right password', deviceName: 'Till 1'),
+        isNull);
+    final c = (await sync.config())!;
+    expect((c.deviceKey, c.storeName), ('key-1', 'Test Mart'));
+    final settings = await db.query('settings');
+    expect(settings.any((r) => '${r['value']}'.contains('right password')), isFalse);
+  });
+
+  test('a blocked till says so and keeps its sales', () async {
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+    await sell('a');
+    api.key = 'other-key';
+    final s = await sync.syncNow();
+    expect(s.error, contains('Connect it again'));
+    expect(s.pending, 1);
+    expect(s.failed, 0, reason: 'a 401 is not a bad row');
   });
 
   test('shift sync payload matches the shared example the API test posts', () {
@@ -231,7 +262,7 @@ void main() {
     expect(jsonDecode(jsonEncode(s.toSyncJson())), example);
   });
 
-  testWidgets('sync screen checks the address, saves and syncs', (tester) async {
+  testWidgets('sync screen connects the till and syncs', (tester) async {
     await tester.runAsync(() async {
       await sell('a');
     });
@@ -240,15 +271,17 @@ void main() {
     await tester.pump();
     expect(find.textContaining('Not connected'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('sync-url')), 'api.test');
-    await tester.enterText(find.byKey(const Key('sync-store')), 'store-1');
     await tester.pump();
     expect(find.text('Server address must start with https://'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('sync-url')), 'https://api.test');
+    await tester.enterText(find.byKey(const Key('sync-email')), 'owner@test.example');
+    await tester.enterText(find.byKey(const Key('sync-password')), 'right password');
     await tester.pump();
-    await tester.tap(find.byKey(const Key('sync-save')));
+    await tester.tap(find.byKey(const Key('sync-connect')));
     await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 300)));
     await tester.pump();
-    expect(find.text('Saved and synced.'), findsOneWidget);
+    expect(find.text('Connected and synced.'), findsOneWidget);
+    expect(find.text('Connected to Test Mart.'), findsOneWidget);
     expect(find.text('Waiting to send: 0'), findsOneWidget);
     expect(api.sales, hasLength(1));
   });

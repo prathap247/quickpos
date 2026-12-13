@@ -9,9 +9,11 @@ import '../data/product_repository.dart';
 import 'api_client.dart';
 
 class SyncConfig {
-  const SyncConfig(this.url, this.storeId);
+  const SyncConfig(this.url, this.deviceKey, {this.storeId = '', this.storeName = ''});
   final String url;
+  final String deviceKey;
   final String storeId;
+  final String storeName;
 }
 
 class SyncStatus {
@@ -51,16 +53,16 @@ class SyncService {
   SyncService({
     required this.db,
     required this.products,
-    ApiClient Function(SyncConfig)? clientFor,
+    ApiClient Function(String url, String? deviceKey)? clientFor,
     DateTime Function()? clock,
     this.batchSize = 100,
     this.pullLimit = 500,
-  })  : _clientFor = clientFor ?? ((c) => ApiClient(baseUrl: c.url, storeId: c.storeId)),
+  })  : _clientFor = clientFor ?? ((url, key) => ApiClient(baseUrl: url, deviceKey: key)),
         _clock = clock ?? DateTime.now;
 
   final Database db;
   final ProductRepository products;
-  final ApiClient Function(SyncConfig) _clientFor;
+  final ApiClient Function(String url, String? deviceKey) _clientFor;
   final DateTime Function() _clock;
   final int batchSize;
   final int pullLimit;
@@ -84,31 +86,42 @@ class SyncService {
 
   Future<SyncConfig?> config() async {
     final url = await _setting('api_url');
-    final store = await _setting('store_id');
-    return url == null || store == null ? null : SyncConfig(url, store);
+    final key = await _setting('device_key');
+    if (url == null || key == null) return null;
+    return SyncConfig(url, key,
+        storeId: await _setting('store_id') ?? '', storeName: await _setting('store_name') ?? '');
   }
 
-  /// Saves the server address and store. A different server or store
-  /// starts the product pull from the beginning.
+  /// Saves the connection. Another server or store starts the product
+  /// pull from the beginning. Null disconnects this till.
   Future<void> saveConfig(SyncConfig? c) async {
     final old = await config();
     await _set('api_url', c?.url.trim());
-    await _set('store_id', c?.storeId.trim());
+    await _set('device_key', c?.deviceKey);
+    await _set('store_id', c?.storeId);
+    await _set('store_name', c?.storeName);
     if (old?.url != c?.url || old?.storeId != c?.storeId) await _set('product_cursor', null);
     _failures = 0;
     _nextRun = DateTime.fromMillisecondsSinceEpoch(0);
+    status.value = status.value.copyWith(clearError: true);
     await refreshCounts();
   }
 
-  /// Checks the server answers, without changing anything.
-  Future<String?> test(SyncConfig c) async {
-    final client = _clientFor(c);
+  /// Connects this till: the owner signs in once and the server gives the
+  /// till its own key. Returns an error to show, or null when connected.
+  Future<String?> connect({
+    required String url,
+    required String email,
+    required String password,
+    required String deviceName,
+  }) async {
+    final client = _clientFor(url.trim(), null);
     try {
-      await client.health();
-      await client.products(limit: 1);
+      final r = await client.registerDevice(email: email.trim(), password: password, deviceName: deviceName.trim());
+      await saveConfig(SyncConfig(url.trim(), r.deviceKey, storeId: r.storeId, storeName: r.storeName));
       return null;
     } on ApiException catch (e) {
-      return e.toString();
+      return e.unauthorised ? 'Email or password is wrong' : e.message;
     } finally {
       client.close();
     }
@@ -161,7 +174,7 @@ class SyncService {
       return status.value;
     }
     status.value = status.value.copyWith(running: true, configured: true);
-    final client = _clientFor(c);
+    final client = _clientFor(c.url, c.deviceKey);
     try {
       await _push(client);
       await _pull(client);
@@ -174,7 +187,8 @@ class SyncService {
       _failures++;
       final wait = Duration(seconds: min(600, 30 * pow(2, _failures - 1).toInt()));
       _nextRun = _clock().add(wait);
-      status.value = status.value.copyWith(error: e.toString());
+      status.value = status.value.copyWith(
+          error: e.unauthorised ? 'This till is not connected or was blocked. Connect it again.' : e.toString());
     } finally {
       client.close();
       status.value = status.value.copyWith(running: false);

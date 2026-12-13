@@ -13,7 +13,11 @@ class ApiException implements Exception {
   final int? status;
 
   /// The request itself is bad (4xx): sending it again will not help.
-  bool get rejected => status != null && status! >= 400 && status! < 500 && status != 408 && status != 429;
+  bool get rejected =>
+      status != null && status! >= 400 && status! < 500 && !const {401, 403, 408, 429}.contains(status);
+
+  /// The till's key is missing, wrong or blocked.
+  bool get unauthorised => status == 401 || status == 403;
 
   @override
   String toString() => status == null ? message : '$status: $message';
@@ -27,14 +31,22 @@ class ProductPage {
   int get length => active.length + inactiveIds.length;
 }
 
-/// Talks to apps/api. Every call is scoped to one store by the x-store-id
-/// header until API login lands.
+class DeviceRegistration {
+  const DeviceRegistration(this.deviceId, this.deviceKey, this.storeId, this.storeName);
+  final String deviceId;
+  final String deviceKey;
+  final String storeId;
+  final String storeName;
+}
+
+/// Talks to apps/api. Data calls carry this till's device key; the server
+/// works out the store from it.
 class ApiClient {
-  ApiClient({required this.baseUrl, required this.storeId, http.Client? client, this.timeout = const Duration(seconds: 20)})
+  ApiClient({required this.baseUrl, this.deviceKey, http.Client? client, this.timeout = const Duration(seconds: 20)})
       : _http = client ?? http.Client();
 
   final String baseUrl;
-  final String storeId;
+  final String? deviceKey;
   final Duration timeout;
   final http.Client _http;
 
@@ -43,7 +55,10 @@ class ApiClient {
     return Uri.parse('$base$path').replace(queryParameters: query);
   }
 
-  Map<String, String> get _headers => {'content-type': 'application/json', 'x-store-id': storeId};
+  Map<String, String> get _headers => {
+        'content-type': 'application/json',
+        if (deviceKey != null) 'authorization': 'Bearer $deviceKey',
+      };
 
   Future<Map<String, dynamic>> _send(String method, String path, {Object? body, Map<String, String>? query}) async {
     final req = http.Request(method, _uri(path, query))..headers.addAll(_headers);
@@ -65,6 +80,15 @@ class ApiClient {
   }
 
   Future<void> health() async => _send('GET', '/health');
+
+  /// The owner signs in once to connect this till. Only the returned key is
+  /// kept; the password is not stored.
+  Future<DeviceRegistration> registerDevice({required String email, required String password, required String deviceName}) async {
+    final j = await _send('POST', '/v1/auth/register-device',
+        body: {'email': email, 'password': password, 'deviceName': deviceName});
+    return DeviceRegistration(
+        j['deviceId'] as String, j['deviceKey'] as String, j['storeId'] as String, j['storeName'] as String);
+  }
 
   Future<ProductPage> products({String? since, int limit = 500}) async {
     final j = await _send('GET', '/v1/products', query: {'limit': '$limit', 'since': ?since});

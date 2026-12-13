@@ -46,3 +46,24 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+  api-image:
+    # Proves the server's Docker image builds and starts (what a host runs).
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t quickpos-api apps/api
+      - name: Start the image and check /health
+        run: |
+          docker run -d --name api --network host \
+            -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres -e PORT=3000 quickpos-api
+          for i in $(seq 1 30); do curl -fs http://localhost:3000/health && exit 0; sleep 1; done
+          docker logs api; exit 1

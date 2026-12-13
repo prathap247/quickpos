@@ -4,7 +4,7 @@ import { migrate } from './db/migrate.js';
 
 const pool = createPool();
 if (process.env.MIGRATE_ON_START !== 'false') await migrate(pool);
-const app = buildApp({ pool });
+const app = buildApp({ pool, trustProxy: process.env.TRUST_PROXY === 'true' });
 const port = Number(process.env.PORT ?? 3000);
 await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
 
