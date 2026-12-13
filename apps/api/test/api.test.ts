@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { buildApp } from '../src/app.ts';
 import { createPool } from '../src/db/pool.ts';
 import { migrate } from '../src/db/migrate.ts';
+import { createStore, revokeDevice } from '../src/auth/accounts.ts';
 
 // Needs a throwaway PostgreSQL: TEST_DATABASE_URL. Skipped when unset.
 const url = process.env.TEST_DATABASE_URL;
@@ -13,13 +14,28 @@ const url = process.env.TEST_DATABASE_URL;
 describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }, () => {
   let pool: pg.Pool;
   let app: FastifyInstance;
-  const h = { 'x-store-id': 'store-test' };
+  const h = { authorization: '' };
+  const other = { authorization: '' };
+  let deviceId = '';
+
+  async function connect(email: string, password: string, deviceName = 'Till 1') {
+    return app.inject({ method: 'POST', url: '/v1/auth/register-device', payload: { email, password, deviceName } });
+  }
 
   before(async () => {
     pool = createPool(url);
     await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
     await migrate(pool);
     app = buildApp({ pool, logger: false });
+    await createStore(pool, { storeId: 'store-test', storeName: 'Test Mart', ownerEmail: 'owner@test.example', ownerName: 'Olivia', password: 'correct horse 1' });
+    await createStore(pool, { storeId: 'other', storeName: 'Other', ownerEmail: 'other@test.example', ownerName: 'Oscar', password: 'another pass 2' });
+    let r = await connect('Owner@Test.example', 'correct horse 1');
+    assert.equal(r.statusCode, 200, r.body);
+    h.authorization = `Bearer ${r.json().deviceKey}`;
+    deviceId = r.json().deviceId;
+    assert.equal(r.json().storeName, 'Test Mart');
+    r = await connect('other@test.example', 'another pass 2');
+    other.authorization = `Bearer ${r.json().deviceKey}`;
   });
   after(async () => {
     await app?.close();
@@ -33,9 +49,32 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(r.statusCode, 200);
   });
 
-  test('requires a store', async () => {
-    const r = await app.inject({ url: '/v1/products' });
-    assert.equal(r.statusCode, 400);
+  test('data needs a device key; a wrong or blocked key is refused', async () => {
+    let r = await app.inject({ url: '/v1/products' });
+    assert.equal(r.statusCode, 401);
+    r = await app.inject({ url: '/v1/products', headers: { authorization: 'Bearer qpd_nope' } });
+    assert.equal(r.statusCode, 401);
+    r = await app.inject({ url: '/v1/products', headers: { 'x-store-id': 'store-test' } });
+    assert.equal(r.statusCode, 401, 'the old store header no longer works');
+
+    const extra = await connect('owner@test.example', 'correct horse 1', 'Till 2');
+    const key = { authorization: `Bearer ${extra.json().deviceKey}` };
+    assert.equal((await app.inject({ url: '/v1/products', headers: key })).statusCode, 200);
+    assert.ok(await revokeDevice(pool, extra.json().deviceId));
+    assert.equal((await app.inject({ url: '/v1/products', headers: key })).statusCode, 401);
+    assert.equal((await app.inject({ url: '/v1/products', headers: h })).statusCode, 200, 'other tills keep working');
+    const seen = (await pool.query('SELECT last_seen_at FROM devices WHERE id = $1', [deviceId])).rows[0];
+    assert.ok(seen.last_seen_at);
+  });
+
+  test('wrong password is refused, then rate limited; keys are stored hashed', async () => {
+    const r = await connect('owner@test.example', 'wrong');
+    assert.equal(r.statusCode, 401);
+    assert.equal((await connect('nobody@test.example', 'x')).statusCode, 401);
+    for (let i = 0; i < 3; i++) await connect('owner@test.example', 'wrong');
+    assert.equal((await connect('owner@test.example', 'correct horse 1')).statusCode, 429);
+    const rows = (await pool.query('SELECT key_hash FROM devices')).rows;
+    assert.ok(rows.every((d) => /^[0-9a-f]{64}$/.test(d.key_hash)));
   });
 
   test('rejects non-integer cents', async () => {
@@ -63,9 +102,9 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
   });
 
   test('another store cannot see or overwrite products', async () => {
-    let r = await app.inject({ url: '/v1/products/barcode/9300675024235', headers: { 'x-store-id': 'other' } });
+    let r = await app.inject({ url: '/v1/products/barcode/9300675024235', headers: other });
     assert.equal(r.statusCode, 404);
-    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: { 'x-store-id': 'other' }, payload: { products: [cola] } });
+    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: other, payload: { products: [cola] } });
     assert.equal(r.statusCode, 409);
   });
 
@@ -140,8 +179,8 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     }
     const row = (await pool.query('SELECT staff_name, counted_cash_cents, expected_cash_cents, note FROM shifts WHERE id = $1', [shift.id])).rows[0];
     assert.deepEqual(row, { staff_name: 'Sam', counted_cash_cents: 34550, expected_cash_cents: 34560, note: '10c short' });
-    const other = await app.inject({ method: 'POST', url: '/v1/sync/shifts', headers: { 'x-store-id': 'other' }, payload: { shifts: [shift] } });
-    assert.equal(other.statusCode, 409);
+    const foreign = await app.inject({ method: 'POST', url: '/v1/sync/shifts', headers: other, payload: { shifts: [shift] } });
+    assert.equal(foreign.statusCode, 409);
   });
 
   test('accepts the register\'s sale payload (shared example)', async () => {

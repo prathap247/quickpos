@@ -74,7 +74,7 @@ Sales history and returns (receipt icon in the top bar):
 
 M5 sync with the API (cloud icon in the top bar):
 
-- Set the **server address and store ID** on the Sync screen (managers and owners). Test connection checks the server answers first. Until it is set, everything stays on the register.
+- **Connect this till** on the Sync screen (managers and owners) with the server address and the store owner's email and password. Until it is set, everything stays on the register.
 - Sales, refunds, closed shifts and products added or edited on the register wait in the local **outbox** and are sent in order, in batches of 100, to `POST /v1/sync/sales`, `POST /v1/sync/shifts` and `PUT /v1/products`. The API ignores anything it already has, so a resend is harmless.
 - Product changes are **pulled** from `GET /v1/products` with a cursor (server wins); products made inactive in the back office disappear from the register.
 - Runs in the background every 15 seconds and right after a sale. Selling never waits for it. Offline, it retries with backoff (30 seconds up to 10 minutes) and catches up when the server is back.
@@ -83,7 +83,14 @@ M5 sync with the API (cloud icon in the top bar):
 - Checked end to end against the real API: a product push, a split cash/card sale and a refund arrive with stock moved.
 - The browser preview has no server, so sync is off there.
 
-Not yet: API login (the store ID header is not security; keep the API private until auth lands), and store details from settings (a demo store is used).
+Server login (for putting the server online):
+
+- Each store has an owner account (created with `npm run cli -- create-store ...`). The owner signs in once on a till to connect it; the server gives that till its own key and the password is not saved on the till.
+- Every data request needs a valid till key; the store comes from the key, never from the request. Wrong passwords are limited to 5 tries in 15 minutes. Passwords are stored with scrypt and till keys as SHA-256 hashes.
+- A lost till is blocked with `revoke-device`; other tills keep working.
+- The server ships as a Docker image (`apps/api/Dockerfile`). See [docs/deploy.md](docs/deploy.md) for the free test setup and the move to Azure.
+
+Not yet: store details from settings (a demo store is used).
 
 ## Previews on your phone
 
@@ -128,15 +135,17 @@ TEST_DATABASE_URL=postgres://... npm test  # uses and WIPES that database
 
 `npm run dev` and `npm run migrate` read `apps/api/.env` if it exists.
 
-Endpoints (all need an `x-store-id` header until API auth lands):
+Endpoints (all `/v1` data routes need `Authorization: Bearer <till key>`):
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Database reachable |
+| GET | `/health` | Database reachable (no key needed) |
+| POST | `/v1/auth/register-device` | Owner email + password + till name → a key for that till (no key needed; rate limited) |
 | GET | `/v1/products?since=&q=&limit=` | Products changed since a cursor, for register pull |
 | GET | `/v1/products/barcode/:code` | Lookup by barcode |
 | PUT | `/v1/products` | Create or update up to 1,000 products (back office, import) |
 | POST | `/v1/sync/sales` | Register outbox push. Idempotent on sale id; totals and GST recomputed on the server |
+| POST | `/v1/sync/shifts` | Closed shifts from the register. Upsert on shift id |
 
 ## Architecture overview
 

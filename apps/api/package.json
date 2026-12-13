@@ -13,7 +13,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "migrate": "node --env-file-if-exists=.env --import tsx src/db/migrate.ts",
-    "test": "node --import tsx --test test/*.test.ts"
+    "test": "node --import tsx --test test/*.test.ts",
+    "cli": "node --env-file-if-exists=.env --import tsx src/cli.ts"
   },
   "dependencies": {
     "fastify": "^5.12.9",
