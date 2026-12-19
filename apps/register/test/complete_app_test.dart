@@ -282,11 +282,36 @@ void main() {
       expect(find.byKey(const Key('offer-floor')), findsOneWidget);
       await tap(tester, 'offer-save');
       final o = (await svc.offers.all()).single;
-      expect((o.priceCents, o.label, o.endsAt), (520, 'Near expiry', DateTime(2026, 12, 20)));
+      expect((o.priceCents, o.label, o.showOnReceipt, o.endsAt), (520, '', false, DateTime(2026, 12, 20)));
       expect(find.text('Free Range Eggs 12pk'), findsOneWidget);
 
+      // The cashier sees "Offer"; the receipt does not.
       final b = Basket(clock: svc.clock, pricer: Pricer(await svc.offers.all()))..add(demo('p-eggs-12'));
-      expect((b.totalCents, b.lines.single.priceNote), (520, 'Near expiry'));
+      expect((b.totalCents, b.lines.single.priceNote, b.lines.single.notePrivate), (520, 'Offer', true));
+      final sale = svc.checkout.cashSale(b, tenderedCents: 520, number: 1);
+      expect(sale.lines.single.priceNote, isNull);
+    });
+
+    testWidgets('an offer can run on picked dates and print its name', (tester) async {
+      final svc = await pump(tester);
+      await tester.pumpWidget(MaterialApp(home: OffersScreen(services: svc)));
+      await tester.pumpAndSettle();
+      await tap(tester, 'offer-add');
+      await tester.enterText(find.byKey(const Key('offer-product-search')), '9300652000123');
+      await tester.pumpAndSettle();
+      await tap(tester, 'offer-pick-p-eggs-12');
+      await tester.enterText(find.byKey(const Key('offer-price')), '6.00');
+      await tester.enterText(find.byKey(const Key('offer-label')), 'Weekend special');
+      await tap(tester, 'offer-on-receipt');
+      await tap(tester, 'offer-length-custom');
+      // The date range picker opens on the next 7 days; accept it.
+      await tester.tap(find.text('Save').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('offer-range')), findsOneWidget);
+      await tap(tester, 'offer-save');
+      final o = (await svc.offers.all()).single;
+      expect((o.label, o.showOnReceipt, o.startsAt, o.endsAt),
+          ('Weekend special', true, DateTime(2026, 12, 19), DateTime(2026, 12, 26)));
     });
 
     testWidgets('end of day: drawer count and card machine against the system', (tester) async {

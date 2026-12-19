@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:image/image.dart' as img;
 
+import '../data/settings_repository.dart';
 import '../domain/scale_barcode.dart';
 import '../domain/store.dart';
 import '../hardware/hardware.dart';
@@ -57,6 +58,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
   bool _busy = false;
   int _lockMinutes = 5;
   ScaleLabelValue _scale = ScaleLabelValue.price;
+  bool _drawerOnPay = false;
   late CardMachineMode? _card = switch (s.hardware.terminal) { SwitchableTerminal t => t.mode, _ => null };
 
   @override
@@ -67,6 +69,9 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     });
     s.settings.get('scale_label').then((v) {
       if (mounted) setState(() => _scale = ScaleLabelValue.parse(v));
+    });
+    s.settings.get(drawerOnPaySetting).then((v) {
+      if (mounted) setState(() => _drawerOnPay = v == 'pay');
     });
   }
 
@@ -113,6 +118,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     await s.settings.saveStore(_store);
     await s.settings.set('auto_lock_minutes', '$_lockMinutes');
     await s.settings.set('scale_label', _scale.name);
+    await s.settings.set(drawerOnPaySetting, _drawerOnPay ? 'pay' : 'complete');
     final term = s.hardware.terminal;
     if (term is SwitchableTerminal && _card != null) {
       term.mode = _card!;
@@ -223,6 +229,22 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
             ),
             const SizedBox(height: 4),
             Text('For deli and produce labels that start with 2 (2F IIIII VVVVV C). Add the item code as a barcode on a product sold by weight.',
+                style: t.bodySmall),
+            const Divider(height: 40),
+            Text('Cash drawer opens', style: t.titleMedium),
+            const SizedBox(height: 8),
+            SegmentedButton<bool>(
+              key: const Key('drawer-when'),
+              segments: const [
+                ButtonSegment(value: false, label: Text('When a cash sale completes')),
+                ButtonSegment(value: true, label: Text('As soon as Pay is tapped')),
+              ],
+              selected: {_drawerOnPay},
+              onSelectionChanged: (v) => setState(() => _drawerOnPay = v.first),
+            ),
+            const SizedBox(height: 4),
+            Text('The drawer plugs into the receipt printer, which kicks it open. Opening on Pay lets the cashier '
+                'put the notes away while counting; every opening is still tied to a sale.',
                 style: t.bodySmall),
             if (_card != null) ...[
               const Divider(height: 40),

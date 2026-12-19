@@ -219,6 +219,7 @@ class LocalDb {
     // v11: member discount %, offers that stay off the receipt.
     [
       'ALTER TABLE members ADD COLUMN discount_bp INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE offers ADD COLUMN show_on_receipt INTEGER NOT NULL DEFAULT 0',
     ],
   ];
 

@@ -213,6 +213,7 @@ class SqliteOfferRepository extends OfferRepository {
         'updated_at': (o.updatedAt ?? _clock()).toUtc().toIso8601String(),
         'buy_quantity': o.buyQuantity,
         'product_ids': jsonEncode(o.productIds),
+        'show_on_receipt': o.showOnReceipt ? 1 : 0,
       };
 
   @override
@@ -229,6 +230,7 @@ class SqliteOfferRepository extends OfferRepository {
             updatedAt: DateTime.parse(r['updated_at'] as String),
             buyQuantity: r['buy_quantity'] as int? ?? 1,
             productIds: [for (final id in jsonDecode(r['product_ids'] as String? ?? '[]') as List) id as String],
+            showOnReceipt: (r['show_on_receipt'] as int? ?? 0) == 1,
           )
       ];
 

@@ -3,6 +3,10 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../domain/store.dart';
 
 /// Store details and printer set-up kept on this till.
+/// Setting key: 'pay' opens the cash drawer when Pay is tapped; anything
+/// else opens it when a sale with cash completes.
+const drawerOnPaySetting = 'drawer_open_on';
+
 abstract class SettingsRepository {
   Future<String?> get(String key);
   Future<void> set(String key, String? value);

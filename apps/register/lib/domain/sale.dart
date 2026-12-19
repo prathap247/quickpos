@@ -92,7 +92,7 @@ class SaleLineRecord {
                   ? null
                   : qty * l.stockUnitsEach,
         );
-    final note = l.priceOverridden ? null : l.priceNote;
+    final note = l.priceOverridden || l.notePrivate ? null : l.priceNote;
     if (l.dealDiscountCents <= 0) return [rec(l.quantity, l.unitPriceCents, note)];
     final total = l.totalCents;
     final base = total ~/ l.quantity;

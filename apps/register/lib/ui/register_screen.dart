@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/money.dart';
 import '../data/parked_sale_repository.dart';
+import '../data/settings_repository.dart';
 import '../domain/basket.dart';
 import '../domain/offer.dart';
 import '../domain/product.dart';
@@ -368,6 +369,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
     if (!mounted) return;
     final svc = widget.services;
+    // Shops can choose to open the drawer as soon as Pay is tapped.
+    final openOnPay = await svc.settings.get(drawerOnPaySetting) == 'pay';
+    if (openOnPay) {
+      try {
+        await svc.hardware.drawer.open();
+      } catch (e) {
+        debugPrint('hardware: $e');
+      }
+    }
+    if (!mounted) return;
     final sale = await Navigator.of(context).push<CompletedSale>(
       MaterialPageRoute(
         fullscreenDialog: true,
@@ -384,7 +395,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             final receipt = svc.receipts.build(s);
             // A printer or drawer fault must never lose a saved sale.
             try {
-              if (s.payments.any((p) => p.inDrawer)) await svc.hardware.drawer.open();
+              if (!openOnPay && s.payments.any((p) => p.inDrawer)) await svc.hardware.drawer.open();
               await svc.hardware.printer.print(receipt);
             } catch (e) {
               debugPrint('hardware: $e');
