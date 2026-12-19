@@ -4,7 +4,10 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { hashKey, verifyPassword } from '../auth/crypto.js';
 import { DUMMY_HASH, LoginLimiter } from '../auth/routes.js';
+import { backOfficeRoutes } from './backoffice.js';
 import { esc, money, page } from './html.js';
+import { orderRoutes } from './orders.js';
+import { reportRoutes } from './reports.js';
 
 /**
  * Owner web page: GET /owner. Plain server-rendered HTML, no scripts.
@@ -14,7 +17,7 @@ import { esc, money, page } from './html.js';
 const COOKIE = 'qp_owner';
 const SESSION_HOURS = 12;
 
-interface Owner {
+export interface Owner {
   userId: string;
   name: string;
   storeId: string;
@@ -42,7 +45,7 @@ function setCookie(req: FastifyRequest, reply: FastifyReply, value: string, maxA
  * A form post must come from this site. SameSite=Strict covers most browsers;
  * this also checks Origin, or Sec-Fetch-Site when the browser sends "null".
  */
-function sameOrigin(req: FastifyRequest): boolean {
+export function sameOrigin(req: FastifyRequest): boolean {
   const origin = req.headers.origin;
   if (origin && origin !== 'null') {
     try {
@@ -53,6 +56,20 @@ function sameOrigin(req: FastifyRequest): boolean {
   }
   const site = req.headers['sec-fetch-site'];
   return site === undefined || site === 'same-origin' || site === 'none';
+}
+
+/** The signed-in owner, or undefined. */
+export async function ownerOf(pool: pg.Pool, req: FastifyRequest): Promise<Owner | undefined> {
+  const token = readCookie(req, COOKIE);
+  if (!token) return undefined;
+  const r = await pool.query<{ user_id: string; name: string; store_id: string; store_name: string; timezone: string }>(
+    `SELECT u.id AS user_id, u.name, s.id AS store_id, s.name AS store_name, s.timezone
+     FROM owner_sessions o JOIN users u ON u.id = o.user_id JOIN stores s ON s.id = u.store_id
+     WHERE o.token_hash = $1 AND o.expires_at > now()`,
+    [hashKey(token)],
+  );
+  const o = r.rows[0];
+  return o && { userId: o.user_id, name: o.name, storeId: o.store_id, storeName: o.store_name, tz: o.timezone };
 }
 
 const DateParam = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -77,18 +94,7 @@ export const ownerRoutes =
       return payload;
     });
 
-    async function owner(req: FastifyRequest): Promise<Owner | undefined> {
-      const token = readCookie(req, COOKIE);
-      if (!token) return undefined;
-      const r = await pool.query<{ user_id: string; name: string; store_id: string; store_name: string; timezone: string }>(
-        `SELECT u.id AS user_id, u.name, s.id AS store_id, s.name AS store_name, s.timezone
-         FROM owner_sessions o JOIN users u ON u.id = o.user_id JOIN stores s ON s.id = u.store_id
-         WHERE o.token_hash = $1 AND o.expires_at > now()`,
-        [hashKey(token)],
-      );
-      const o = r.rows[0];
-      return o && { userId: o.user_id, name: o.name, storeId: o.store_id, storeName: o.store_name, tz: o.timezone };
-    }
+    const owner = (req: FastifyRequest) => ownerOf(pool, req);
 
     const loginPage = (error?: string, email = '') =>
       page(
@@ -170,6 +176,10 @@ export const ownerRoutes =
       return reply.redirect('/owner', 303);
     });
 
+    app.register(backOfficeRoutes(pool));
+    app.register(reportRoutes(pool));
+    app.register(orderRoutes(pool));
+
     app.post('/owner/devices/:id/block', async (req, reply) => {
       const o = await owner(req);
       if (!o || !sameOrigin(req)) return reply.redirect('/owner', 303);
@@ -183,10 +193,21 @@ export const ownerRoutes =
     });
   };
 
-const nav = (on: 'sales' | 'stock') =>
-  `<nav><a href="/owner"${on === 'sales' ? ' aria-current="page"' : ''}>Sales</a><a href="/owner/stock"${on === 'stock' ? ' aria-current="page"' : ''}>Stock</a></nav>`;
+const NAV = [
+  ['sales', '/owner', 'Sales'],
+  ['stock', '/owner/stock', 'Stock'],
+  ['products', '/owner/products', 'Products'],
+  ['offers', '/owner/offers', 'Offers'],
+  ['members', '/owner/members', 'Members'],
+  ['reports', '/owner/reports', 'Reports'],
+  ['orders', '/owner/orders', 'Orders'],
+] as const;
+export type NavItem = (typeof NAV)[number][0];
 
-const signOut = (o: Owner) =>
+export const nav = (on: NavItem) =>
+  `<nav>${NAV.map(([k, href, label]) => `<a href="${href}"${on === k ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+
+export const signOut = (o: Owner) =>
   `<form method="post" action="/owner/logout"><button class="ghost" type="submit">Sign out ${esc(o.name)}</button></form>`;
 
 const REASON: Record<string, string> = { receive: 'Delivery', adjust: 'Adjustment', stocktake: 'Stocktake', sale: 'Sale', refund: 'Refund' };
@@ -284,7 +305,7 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
   const range = `created_at >= ($2::date)::timestamp AT TIME ZONE $3 AND created_at < ($2::date + 1)::timestamp AT TIME ZONE $3`;
   const args = [o.storeId, day, o.tz];
 
-  const [totals, tenders, sales, shifts, devices] = await Promise.all([
+  const [totals, tenders, sales, shifts, devices, settled] = await Promise.all([
     pool.query<Record<string, string | null>>(
       `SELECT count(*) FILTER (WHERE status = 'completed') AS sales,
               coalesce(sum(total_cents) FILTER (WHERE status = 'completed'), 0) AS gross,
@@ -335,6 +356,12 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
               to_char(last_seen_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS seen, revoked_at
          FROM devices WHERE store_id = $1 ORDER BY revoked_at NULLS FIRST, created_at`,
       [o.storeId, o.tz],
+    ),
+    pool.query<{ register_id: string; at: string; staff_name: string | null; expected_cash_cents: string; counted_cash_cents: string; card_system_cents: string; card_terminal_cents: string | null; by_tender: Record<string, number>; note: string | null }>(
+      `SELECT register_id, to_char(created_at AT TIME ZONE $3, 'HH24:MI') AS at, staff_name, expected_cash_cents, counted_cash_cents,
+              card_system_cents, card_terminal_cents, by_tender, note
+         FROM settlements WHERE store_id = $1 AND trading_day = $2::date ORDER BY created_at`,
+      args,
     ),
   ]);
 
@@ -393,6 +420,18 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
       </section>
       <section class="card"><h2>Shifts</h2>
         ${shifts.rows.length ? `<div class="scroll"><table><tr><th>Staff</th><th>Time</th><th class="n">Float</th><th class="n">Expected cash</th><th class="n">Counted</th><th class="n">Over / short</th></tr>${shiftRows}</table></div>` : '<p class="mute">No shifts synced for this day. Shifts arrive when they are closed.</p>'}
+      </section>
+      <section class="card"><h2>End of day</h2>
+        ${settled.rows.length ? `<div class="scroll"><table><tr><th>Till</th><th>Settled</th><th class="n">Cash expected</th><th class="n">Counted</th><th class="n">Over / short</th><th class="n">Card (QuickPOS)</th><th class="n">Card machine</th><th class="n">Delivery apps</th></tr>${settled.rows
+          .map((r) => {
+            const cash = Number(r.counted_cash_cents) - Number(r.expected_cash_cents);
+            const card = r.card_terminal_cents == null ? null : Number(r.card_terminal_cents) - Number(r.card_system_cents);
+            const delivery = (r.by_tender.ubereats ?? 0) + (r.by_tender.doordash ?? 0);
+            return `<tr><td class="mute">…${esc(r.register_id.slice(-4))}</td><td>${esc(r.at)} ${esc(r.staff_name ?? '')}${r.note ? `<div class="mute small" style="margin:0">${esc(r.note)}</div>` : ''}</td>
+              <td class="n">${money(r.expected_cash_cents)}</td><td class="n">${money(r.counted_cash_cents)}</td><td class="n ${cash ? 'bad' : 'ok'}">${money(cash)}</td>
+              <td class="n">${money(r.card_system_cents)}</td><td class="n ${card ? 'bad' : ''}">${r.card_terminal_cents == null ? '' : money(r.card_terminal_cents)}</td><td class="n">${money(delivery)}</td></tr>`;
+          })
+          .join('')}</table></div>` : '<p class="mute">No till has been settled for this day. Use End of day on the till at close.</p>'}
       </section>
       <section class="card" id="tills"><h2>Tills</h2>
         ${devices.rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Connected</th><th>Last sync</th><th></th></tr>${deviceRows}</table></div>` : '<p class="mute">No tills connected yet.</p>'}

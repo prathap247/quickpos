@@ -35,7 +35,7 @@ export const SettlementInput = z.object({
   registerId: id,
   tradingDay: z.iso.date(),
   salesCents: int,
-  byTender: z.record(z.enum(['cash', 'card', 'transfer', 'ubereats', 'doordash']), int),
+  byTender: z.partialRecord(z.enum(['cash', 'card', 'transfer', 'ubereats', 'doordash']), int),
   floatCents: int.min(0),
   expectedCashCents: int,
   countedCashCents: int.min(0),
