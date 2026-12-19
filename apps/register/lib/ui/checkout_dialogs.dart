@@ -40,6 +40,7 @@ class _MemberDialogState extends State<MemberDialog> {
   final _discount = TextEditingController();
   List<Member> _results = const [];
   bool _adding = false;
+  bool _more = false;
   String? _error;
   int _seq = 0;
 
@@ -57,13 +58,20 @@ class _MemberDialogState extends State<MemberDialog> {
     _search('');
   }
 
-  /// An empty search lists every member, so names are always in view.
+  /// Every keystroke: a full mobile number (10 digits) that belongs to a
+  /// member picks them straight away; anything else filters the list.
   Future<void> _search(String q) async {
     final seq = ++_seq;
+    if (Member.digits(q).length >= 10 && Member.digits(q).length == q.replaceAll(RegExp(r'[\s()+-]'), '').length) {
+      final m = await widget.repo.byCode(q);
+      if (!mounted || seq != _seq) return;
+      if (m != null) return Navigator.pop(context, PickMember(m));
+    }
     final r = await widget.repo.search(q, limit: 200);
     if (mounted && seq == _seq) setState(() => _results = r);
   }
 
+  /// Enter (or a card scanner): an exact card or phone, else the only match.
   Future<void> _submit(String q) async {
     final m = await widget.repo.byCode(q);
     if (!mounted) return;
@@ -71,18 +79,24 @@ class _MemberDialogState extends State<MemberDialog> {
       Navigator.pop(context, PickMember(m));
     } else {
       await _search(q);
-      if (mounted && _results.length == 1) Navigator.pop(context, PickMember(_results.first));
+      if (mounted && _results.length == 1 && q.trim().isNotEmpty) Navigator.pop(context, PickMember(_results.first));
     }
+  }
+
+  bool get _queryIsPhone {
+    final q = _query.text.trim();
+    final d = Member.digits(q);
+    return d.length >= 8 && d.length == q.replaceAll(RegExp(r'[\s()+-]'), '').length;
   }
 
   void _startAdding() {
     final q = _query.text.trim();
-    final digits = Member.digits(q);
     setState(() {
       _adding = true;
-      if (digits.length >= 8 && digits.length == q.replaceAll(' ', '').length) {
+      _error = null;
+      if (_queryIsPhone) {
         _phone.text = q;
-      } else if (q.isNotEmpty) {
+      } else if (q.isNotEmpty && Member.digits(q).isEmpty) {
         _name.text = q;
       }
     });
@@ -91,8 +105,9 @@ class _MemberDialogState extends State<MemberDialog> {
   Future<void> _save() async {
     final name = _name.text.trim();
     final phone = _phone.text.trim();
+    if (phone.isEmpty && name.isEmpty) return setState(() => _error = 'Enter their mobile and name');
     if (name.isEmpty) return setState(() => _error = 'Enter a name');
-    if (phone.isNotEmpty && Member.digits(phone).length < 8) return setState(() => _error = 'Phone number looks short');
+    if (phone.isNotEmpty && Member.digits(phone).length < 8) return setState(() => _error = 'Mobile number looks short');
     if (phone.isNotEmpty && await widget.repo.byCode(phone) != null) {
       return setState(() => _error = 'A member already has this phone number');
     }
@@ -114,7 +129,7 @@ class _MemberDialogState extends State<MemberDialog> {
       id: widget.newId(),
       name: name,
       phone: phone.isEmpty ? null : phone,
-      email: _email.text.trim().isEmpty ? null : _email.text.trim(),
+      email: email.isEmpty ? null : email,
       cardCode: card.isEmpty ? null : card,
       discountBp: discount,
     );
@@ -125,107 +140,193 @@ class _MemberDialogState extends State<MemberDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(_adding ? 'New member' : 'Member'),
+      title: Text(_adding ? 'New member' : 'Member for this bill'),
       content: SizedBox(
-        width: 440,
-        child: _adding ? _form() : _finder(),
+        width: 460,
+        child: SingleChildScrollView(child: _adding ? _form() : _finder()),
       ),
       actions: _adding
           ? [
               TextButton(onPressed: () => setState(() => _adding = false), child: const Text('Back')),
-              FilledButton(key: const Key('member-save'), onPressed: _save, child: const Text('Save and add')),
+              FilledButton.icon(
+                  key: const Key('member-save'),
+                  onPressed: _save,
+                  icon: const Icon(Icons.check),
+                  label: const Text('Save and add to bill')),
             ]
-          : [
-              if (widget.current != null)
-                TextButton(
-                    key: const Key('member-remove'),
-                    onPressed: () => Navigator.pop(context, RemoveMember()),
-                    child: Text('Remove ${widget.current!.name}')),
-              TextButton(key: const Key('member-new'), onPressed: _startAdding, child: const Text('New member')),
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-            ],
+          : [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
     );
   }
 
-  Widget _finder() => Column(mainAxisSize: MainAxisSize.min, children: [
-        TextField(
-          key: const Key('member-search'),
-          controller: _query,
-          autofocus: true,
-          decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search), hintText: 'Phone, member card or name'),
-          onChanged: _search,
-          onSubmitted: _submit,
+  Widget _avatar(Member m) => CircleAvatar(child: Text(m.name.isEmpty ? '?' : m.name.characters.first.toUpperCase()));
+
+  Widget _finder() {
+    final cs = Theme.of(context).colorScheme;
+    final t = Theme.of(context).textTheme;
+    final q = _query.text.trim();
+    final current = widget.current;
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (current != null) ...[
+        Card(
+          key: const Key('member-current'),
+          margin: EdgeInsets.zero,
+          color: cs.secondaryContainer,
+          child: ListTile(
+            leading: _avatar(current),
+            title: Text(current.name, style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+            subtitle: Text(['On this bill', if (current.phone != null) current.phone!].join(' · ')),
+            trailing: TextButton.icon(
+                key: const Key('member-remove'),
+                onPressed: () => Navigator.pop(context, RemoveMember()),
+                icon: const Icon(Icons.close),
+                label: const Text('Remove')),
+          ),
         ),
-        const SizedBox(height: 8),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 360),
-          child: _results.isEmpty
-              ? Padding(
+        const SizedBox(height: 12),
+      ],
+      Row(children: [
+        Expanded(
+          child: TextField(
+            key: const Key('member-search'),
+            controller: _query,
+            autofocus: true,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'Mobile, last 4 digits, card or name',
+              suffixIcon: q.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _query.clear();
+                        _search('');
+                        setState(() {});
+                      }),
+            ),
+            onChanged: (v) {
+              setState(() {});
+              _search(v);
+            },
+            onSubmitted: _submit,
+          ),
+        ),
+        const SizedBox(width: 8),
+        FilledButton.tonalIcon(
+            key: const Key('member-new'),
+            onPressed: _startAdding,
+            icon: const Icon(Icons.person_add_alt),
+            label: const Text('New')),
+      ]),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+        child: Text('Tip: scan their member card, or type their mobile on the sale screen and press Enter.',
+            style: t.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+      ),
+      if (_results.isEmpty)
+        q.isEmpty
+            ? const Padding(padding: EdgeInsets.all(16), child: Text('No members yet. Tap New to sign one up.'))
+            : Card(
+                key: const Key('member-none'),
+                margin: EdgeInsets.zero,
+                child: Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Text(_query.text.trim().isEmpty ? 'No members yet. Tap New member to add one.' : 'No member found'),
-                )
-              : ListView.separated(
-                  key: const Key('member-list'),
-                  shrinkWrap: true,
-                  itemCount: _results.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (context, i) {
-                    final m = _results[i];
-                    final t = Theme.of(context).textTheme;
-                    return ListTile(
-                      key: Key('member-${m.id}'),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                      leading: CircleAvatar(child: Text(m.name.isEmpty ? '?' : m.name.characters.first.toUpperCase())),
-                      title: Text(m.name, style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
-                      subtitle: Text([m.phone, m.cardCode].whereType<String>().join(' · ')),
-                      trailing: m.discountBp > 0
-                          ? Chip(
-                              key: Key('member-discount-${m.id}'),
-                              label: Text('${m.discountText} off'),
-                              visualDensity: VisualDensity.compact)
-                          : null,
-                      selected: widget.current?.id == m.id,
-                      onTap: () => Navigator.pop(context, PickMember(m)),
-                    );
-                  },
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('No member found for "$q"', style: t.titleSmall),
+                    const SizedBox(height: 10),
+                    FilledButton.icon(
+                      key: const Key('member-signup'),
+                      onPressed: _startAdding,
+                      icon: const Icon(Icons.person_add_alt),
+                      label: Text(_queryIsPhone ? 'Sign up $q as a new member' : 'Sign up a new member'),
+                    ),
+                  ]),
                 ),
+              )
+      else ...[
+        if (q.isEmpty)
+          Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+              child: Text('All members (${_results.length})', style: t.labelLarge?.copyWith(color: cs.onSurfaceVariant))),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 340),
+          child: ListView.separated(
+            key: const Key('member-list'),
+            shrinkWrap: true,
+            itemCount: _results.length,
+            separatorBuilder: (_, _) => const Divider(height: 1),
+            itemBuilder: (context, i) {
+              final m = _results[i];
+              return ListTile(
+                key: Key('member-${m.id}'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                leading: _avatar(m),
+                title: Text(m.name, style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                subtitle: Text([m.phone, m.cardCode].whereType<String>().join(' · ')),
+                trailing: m.discountBp > 0
+                    ? Chip(
+                        key: Key('member-discount-${m.id}'),
+                        label: Text('${m.discountText} off'),
+                        visualDensity: VisualDensity.compact)
+                    : const Icon(Icons.chevron_right),
+                selected: current?.id == m.id,
+                onTap: () => Navigator.pop(context, PickMember(m)),
+              );
+            },
+          ),
         ),
-      ]);
+      ],
+    ]);
+  }
 
   Widget _form() => Column(mainAxisSize: MainAxisSize.min, children: [
         TextField(
-            key: const Key('member-name'),
-            controller: _name,
-            autofocus: true,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(labelText: 'Name')),
-        const SizedBox(height: 8),
-        TextField(
             key: const Key('member-phone'),
             controller: _phone,
+            autofocus: _phone.text.isEmpty,
             keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(labelText: 'Mobile')),
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Mobile', prefixIcon: Icon(Icons.phone_iphone))),
         const SizedBox(height: 8),
         TextField(
-            key: const Key('member-email'),
-            controller: _email,
-            keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(labelText: 'Email (optional)')),
-        const SizedBox(height: 8),
-        TextField(
-            key: const Key('member-card'),
-            controller: _card,
-            decoration: const InputDecoration(labelText: 'Member card number (optional)')),
-        const SizedBox(height: 8),
-        TextField(
-            key: const Key('member-discount'),
-            controller: _discount,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(
-                labelText: 'Member discount % (optional)',
-                suffixText: '%',
-                helperText: 'Off the shelf price on every item. Never below cost.')),
+            key: const Key('member-name'),
+            controller: _name,
+            autofocus: _phone.text.isNotEmpty,
+            textCapitalization: TextCapitalization.words,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _save(),
+            decoration: const InputDecoration(labelText: 'Name', prefixIcon: Icon(Icons.person_outline))),
+        if (!_more)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+                key: const Key('member-more'),
+                onPressed: () => setState(() => _more = true),
+                icon: const Icon(Icons.add),
+                label: const Text('Email, member card or discount')),
+          )
+        else ...[
+          const SizedBox(height: 8),
+          TextField(
+              key: const Key('member-email'),
+              controller: _email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Email (optional)')),
+          const SizedBox(height: 8),
+          TextField(
+              key: const Key('member-card'),
+              controller: _card,
+              decoration: const InputDecoration(labelText: 'Member card number (optional)')),
+          const SizedBox(height: 8),
+          TextField(
+              key: const Key('member-discount'),
+              controller: _discount,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                  labelText: 'Member discount % (optional)',
+                  suffixText: '%',
+                  helperText: 'Off the shelf price on every item. Never below cost.')),
+        ],
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
