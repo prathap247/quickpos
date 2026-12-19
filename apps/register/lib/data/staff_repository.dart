@@ -32,6 +32,9 @@ abstract class ShiftRepository {
   Future<void> open(Shift shift);
   Future<void> close(Shift closed);
   Future<ShiftTotals> totals(String shiftId);
+
+  /// Shifts opened between two times (their floats count at settlement).
+  Future<List<Shift>> openedBetween(DateTime from, DateTime to);
 }
 
 class MemoryStaffRepository extends StaffRepository {
@@ -61,25 +64,11 @@ class MemoryShiftRepository implements ShiftRepository {
   }
 
   @override
-  Future<ShiftTotals> totals(String shiftId) async {
-    final all = sales.sales.where((s) => s.shiftId == shiftId);
-    final mine = all.where((s) => !s.isRefund);
-    final refunds = all.where((s) => s.isRefund);
-    final pays = all.expand((s) => s.payments);
-    final byTender = <String, int>{};
-    for (final p in pays) {
-      byTender[p.tender.name] = (byTender[p.tender.name] ?? 0) + p.amountCents;
-    }
-    return ShiftTotals(
-      saleCount: mine.length,
-      salesCents: mine.fold(0, (t, s) => t + s.totalCents),
-      cashCents: pays.where((p) => p.inDrawer).fold(0, (t, p) => t + p.amountCents),
-      byTender: byTender,
-      manualCardCount: pays.where((p) => p.confirmedManually).length,
-      refundCount: refunds.length,
-      refundCents: refunds.fold(0, (t, s) => t - s.totalCents),
-    );
-  }
+  Future<ShiftTotals> totals(String shiftId) async => totalsOf(sales.sales.where((s) => s.shiftId == shiftId));
+
+  @override
+  Future<List<Shift>> openedBetween(DateTime from, DateTime to) async =>
+      shifts.values.where((s) => !s.openedAt.isBefore(from) && s.openedAt.isBefore(to)).toList();
 }
 
 class SqliteStaffRepository extends StaffRepository {
@@ -164,20 +153,32 @@ class SqliteShiftRepository implements ShiftRepository {
       });
 
   @override
-  Future<ShiftTotals> totals(String shiftId) async {
-    final s = (await _db.rawQuery(
+  Future<List<Shift>> openedBetween(DateTime from, DateTime to) async => [
+        for (final r in await _db.query('shifts',
+            where: 'opened_at >= ? AND opened_at < ?',
+            whereArgs: [from.toUtc().toIso8601String(), to.toUtc().toIso8601String()]))
+          _fromRow(r)
+      ];
+
+  @override
+  Future<ShiftTotals> totals(String shiftId) => sqliteTotals(_db, 'shift_id = ?', [shiftId]);
+}
+
+/// Sales, refunds and takings by tender for the sales matching [where].
+Future<ShiftTotals> sqliteTotals(DatabaseExecutor db, String where, List<Object?> args) async {
+    final s = (await db.rawQuery(
             // No FILTER clause: older Android system SQLite lacks it.
             '''SELECT COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS n,
                       COALESCE(SUM(CASE WHEN status = 'completed' THEN total_cents ELSE 0 END), 0) AS t,
                       COALESCE(SUM(CASE WHEN status = 'refund' THEN 1 ELSE 0 END), 0) AS rn,
                       COALESCE(-SUM(CASE WHEN status = 'refund' THEN total_cents ELSE 0 END), 0) AS rt
-               FROM sales WHERE shift_id = ?''', [shiftId]))
+               FROM sales WHERE $where''', args))
         .first;
-    final rows = await _db.rawQuery(
+    final rows = await db.rawQuery(
         '''SELECT p.tender, SUM(p.amount_cents) AS amount, SUM(p.confirmed_manually) AS manual
-           FROM payments p JOIN sales s ON s.id = p.sale_id
-           WHERE s.shift_id = ? GROUP BY p.tender''',
-        [shiftId]);
+           FROM payments p JOIN (SELECT id FROM sales WHERE $where) s ON s.id = p.sale_id
+           GROUP BY p.tender''',
+        args);
     final byTender = {for (final r in rows) r['tender'] as String: r['amount'] as int};
     return ShiftTotals(
       saleCount: s['n'] as int,
@@ -188,5 +189,4 @@ class SqliteShiftRepository implements ShiftRepository {
       refundCount: s['rn'] as int,
       refundCents: s['rt'] as int,
     );
-  }
 }

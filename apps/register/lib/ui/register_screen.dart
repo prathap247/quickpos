@@ -4,12 +4,15 @@ import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/money.dart';
+import '../data/parked_sale_repository.dart';
 import '../domain/basket.dart';
+import '../domain/offer.dart';
 import '../domain/product.dart';
 import '../domain/sale.dart';
-import '../receipt/receipt_builder.dart';
 import '../services.dart';
+import 'checkout_dialogs.dart';
 import 'line_edit_dialog.dart';
+import 'more_menu.dart';
 import 'payment_screen.dart';
 import 'product_edit_screen.dart';
 import 'products_screen.dart';
@@ -42,7 +45,7 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
-  late final Basket _basket = widget.basket ?? Basket();
+  late final Basket _basket = widget.basket ?? Basket(clock: widget.services.clock);
   final _query = TextEditingController();
   final _queryFocus = FocusNode();
   List<Product> _results = const [];
@@ -50,16 +53,104 @@ class _RegisterScreenState extends State<RegisterScreen> {
   StreamSubscription<String>? _scanSub;
   Timer? _debounce;
   int _searchSeq = 0;
+  int _parkedCount = 0;
 
   @override
   void initState() {
     super.initState();
     _scanSub = widget.services.hardware.scanner.scans.listen(_handleCode);
+    widget.services.offers.changed.addListener(_loadOffers);
+    _loadOffers();
+    _countParked();
     _search('');
+  }
+
+  /// Offers change from the offers screen or a sync: re-price the basket.
+  Future<void> _loadOffers() async {
+    final offers = await widget.services.offers.all();
+    if (!mounted) return;
+    _basket.pricer = Pricer(offers);
+    _basket.reprice();
+  }
+
+  Future<void> _countParked() async {
+    final n = (await widget.services.parked.all()).length;
+    if (mounted) setState(() => _parkedCount = n);
+  }
+
+  Future<void> _member() async {
+    final svc = widget.services;
+    final choice = await showDialog<MemberChoice>(
+        context: context,
+        builder: (_) => MemberDialog(repo: svc.members, newId: svc.newId, current: _basket.member));
+    switch (choice) {
+      case PickMember(:final member):
+        _basket.setMember(member);
+      case RemoveMember():
+        _basket.setMember(null);
+      case null:
+    }
+    _queryFocus.requestFocus();
+  }
+
+  Future<void> _park() async {
+    if (_basket.isEmpty) return;
+    final label = await askParkLabel(context);
+    if (label == null || !mounted) return _queryFocus.requestFocus();
+    final svc = widget.services;
+    await svc.parked.park(ParkedSale(
+      id: svc.newId(),
+      lines: _basket.lines,
+      createdAt: svc.clock(),
+      label: label.isEmpty ? null : label,
+      staffName: widget.session?.staff.name,
+      member: _basket.member,
+      ageVerified: _basket.ageVerified,
+    ));
+    _basket.clear();
+    await _countParked();
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('Sale parked. Tap Recall to bring it back.')));
+    }
+    _queryFocus.requestFocus();
+  }
+
+  Future<void> _recall() async {
+    final svc = widget.services;
+    if (!_basket.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('Finish or park the current sale first')));
+      return;
+    }
+    final parked = await svc.parked.all();
+    if (!mounted) return;
+    final id = await pickParkedSale(context, parked);
+    if (id != null) {
+      final s = await svc.parked.take(id);
+      if (s != null) {
+        // Lines come back with their product so a member change re-prices them.
+        final lines = <BasketLine>[];
+        for (final l in s.lines) {
+          final p = await svc.products.byId(l.productId);
+          lines.add(p == null
+              ? l
+              : (BasketLine.fromProduct(l.lineId, p, PriceChoice(l.autoPriceCents, l.priceNote))
+                ..quantity = l.quantity
+                ..unitPriceCents = l.unitPriceCents));
+        }
+        _basket.restore(lines, member: s.member, ageVerified: s.ageVerified);
+      }
+      await _countParked();
+    }
+    _queryFocus.requestFocus();
   }
 
   @override
   void dispose() {
+    widget.services.offers.changed.removeListener(_loadOffers);
     _scanSub?.cancel();
     _debounce?.cancel();
     _query.dispose();
@@ -122,10 +213,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
   }
 
-  void _add(Product p) {
-    _basket.add(p);
+  Future<void> _add(Product p) async {
+    final line = _basket.add(p);
     _query.clear();
     _search('');
+    if (p.ageRestricted && !_basket.ageVerified && mounted) {
+      final ok = await confirmAge(context, item: p.name, today: widget.services.clock());
+      if (ok) {
+        _basket.ageVerified = true;
+      } else if (line.quantity > 1) {
+        _basket.setQuantity(line.lineId, line.quantity - 1);
+      } else {
+        _basket.remove(line.lineId);
+      }
+    }
     _queryFocus.requestFocus();
   }
 
@@ -147,6 +248,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Future<void> _pay() async {
     if (_basket.isEmpty) return;
+    if (_basket.needsAgeCheck) {
+      final item = _basket.lines.firstWhere((l) => l.ageRestricted).name;
+      if (!await confirmAge(context, item: item, today: widget.services.clock())) return;
+      _basket.ageVerified = true;
+    }
+    if (!mounted) return;
     final svc = widget.services;
     final sale = await Navigator.of(context).push<CompletedSale>(
       MaterialPageRoute(
@@ -161,7 +268,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 shiftId: widget.session?.shift.id);
             await svc.sales.save(s);
             svc.sync?.nudge();
-            final receipt = ReceiptBuilder(svc.store).build(s);
+            final receipt = svc.receipts.build(s);
             // A printer or drawer fault must never lose a saved sale.
             try {
               if (s.payments.any((p) => p.inDrawer)) await svc.hardware.drawer.open();
@@ -258,6 +365,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 _queryFocus.requestFocus();
               },
             ),
+          MoreMenu(services: widget.services, session: widget.session, onClosed: () {
+            _search(_query.text);
+            _queryFocus.requestFocus();
+          }),
           if (widget.session != null) _staffMenu(widget.session!),
           Row(children: [
             // Phones have no room for the label; the switch keeps its tooltip.
@@ -287,6 +398,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
           builder: (_, _) => _BasketPane(
             basket: _basket,
             onPay: _pay,
+            onMember: _member,
+            onPark: _park,
+            onRecall: _recall,
+            parkedCount: _parkedCount,
             showProfit: _showProfit,
             onTapLine: _editLine,
           ),
@@ -423,9 +538,17 @@ class _BasketPane extends StatelessWidget {
       {required this.basket,
       required this.showProfit,
       required this.onTapLine,
-      required this.onPay});
+      required this.onPay,
+      required this.onMember,
+      required this.onPark,
+      required this.onRecall,
+      required this.parkedCount});
   final Basket basket;
   final VoidCallback onPay;
+  final VoidCallback onMember;
+  final VoidCallback onPark;
+  final VoidCallback onRecall;
+  final int parkedCount;
   final bool showProfit;
   final ValueChanged<BasketLine> onTapLine;
 
@@ -433,7 +556,41 @@ class _BasketPane extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final lines = basket.lines;
+    final member = basket.member;
     return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+        child: Row(children: [
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('basket-member'),
+                onPressed: onMember,
+                icon: Icon(member == null ? Icons.person_add_alt : Icons.card_membership),
+                label: Text(member == null ? 'Add member' : member.name, overflow: TextOverflow.ellipsis),
+              ),
+            ),
+          ),
+          TextButton.icon(
+            key: const Key('basket-park'),
+            onPressed: basket.isEmpty ? null : onPark,
+            icon: const Icon(Icons.pause_circle_outline),
+            label: const Text('Park'),
+          ),
+          TextButton.icon(
+            key: const Key('basket-recall'),
+            onPressed: parkedCount == 0 ? null : onRecall,
+            icon: Badge(
+              isLabelVisible: parkedCount > 0,
+              label: Text('$parkedCount'),
+              child: const Icon(Icons.play_circle_outline),
+            ),
+            label: const Text('Recall'),
+          ),
+        ]),
+      ),
+      const Divider(height: 1),
       Expanded(
         child: lines.isEmpty
             ? const Center(child: Text('Basket is empty. Scan an item to start.'))
@@ -457,6 +614,9 @@ class _BasketPane extends StatelessWidget {
                 color: (basket.marginBp ?? 0) < 0 ? lossColor : profitColor),
           _row(context, '${basket.itemCount} items',
               'GST incl. ${formatCents(basket.gstCents)}'),
+          if (basket.savingCents > 0)
+            _row(context, member == null ? 'Offers' : 'Member savings', 'Saving ${formatCents(basket.savingCents)}',
+                color: profitColor),
           const SizedBox(height: 4),
           Row(children: [
             Text('Total', style: t.headlineSmall),
@@ -531,12 +691,14 @@ class _LineTile extends StatelessWidget {
     return ListTile(
       key: Key('line-${l.productId}'),
       onTap: onTap,
-      title: Text(l.name),
+      title: Text('${l.name}${l.ageRestricted ? '  18+' : ''}'),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('${l.quantity} × ${formatCents(l.unitPriceCents)}'
-              '${l.priceOverridden ? '  (was ${formatCents(l.shelfPriceCents)})' : ''}'),
+              '${l.unitPriceCents != l.shelfPriceCents ? '  (was ${formatCents(l.shelfPriceCents)})' : ''}'),
+          if (l.priceNote != null && !l.priceOverridden)
+            Text(l.priceNote!, key: Key('note-${l.productId}'), style: t.bodySmall?.copyWith(color: profitColor)),
           if (showProfit)
             Text(
               'Cost ${formatCents(l.costCents)} · Sell ${formatCents(l.unitPriceCents)} · '

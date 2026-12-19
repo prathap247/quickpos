@@ -153,6 +153,9 @@ void main() {
       await tester.enterText(find.byKey(const Key('search-field')), '9300830006375');
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
+      // Beer is 18+: the cashier confirms the ID check.
+      await tester.tap(find.byKey(const Key('age-ok')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('pay')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('tender-5000')));

@@ -37,6 +37,7 @@ class ReceiptBuilder {
     if (originalNumber != null) lr('For sale ${originalNumber.toString().padLeft(6, '0')}', '');
     out.add(rule);
 
+    if (sale.memberName != null) lr('Member: ${sale.memberName}', '');
     for (final l in sale.lines) {
       final name = '${l.name}${l.gstFree ? ' *' : ''}';
       if (l.quantity == 1 && l.unitPriceCents == l.shelfPriceCents) {
@@ -48,6 +49,7 @@ class ReceiptBuilder {
             : '';
         lr('  ${l.quantity} x ${formatCents(l.unitPriceCents)}$was', formatCents(l.totalCents));
       }
+      if (l.priceNote != null) out.add('  ${l.priceNote}');
     }
 
     out.add(rule);
@@ -73,9 +75,15 @@ class ReceiptBuilder {
     final allTaxable = sale.lines.every((l) => !l.gstFree);
     lr(allTaxable ? 'Total includes GST' : 'GST included', formatCents(sale.gstCents));
     if (sale.lines.any((l) => l.gstFree)) out.add('* GST-free item');
+    final saved = sale.lines.fold(0, (s, l) {
+      final d = (l.shelfPriceCents - l.unitPriceCents) * l.quantity;
+      return l.priceNote != null && d > 0 ? s + d : s;
+    });
+    if (!sale.isRefund && saved > 0) lr('You saved', formatCents(saved));
+    if (sale.ageVerified) out.add('Age checked (18+)');
     out.add('');
     center(store.footer);
-    return ReceiptDocument(out);
+    return ReceiptDocument(out, logoPng: store.logoPng);
   }
 
   static String date(DateTime t) => _date(t);

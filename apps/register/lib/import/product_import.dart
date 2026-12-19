@@ -226,6 +226,7 @@ class ProductImporter {
         gstFree: gstFree,
         category: category.isEmpty ? existing?.category : category,
         reorderAt: existing?.reorderAt,
+        ageRestricted: existing?.ageRestricted ?? looksAgeRestricted(category),
       );
       out.add(ImportRow(line, existing == null ? RowAction.create : RowAction.update,
           product, errors, warnings));
@@ -262,3 +263,7 @@ class ProductImporter {
     return saysNo;
   }
 }
+
+/// New products in these categories ask for an 18+ check at the till.
+bool looksAgeRestricted(String category) =>
+    RegExp(r'liquor|alcohol|beer|wine|spirit|tobacco|cigar|vape', caseSensitive: false).hasMatch(category);

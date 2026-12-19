@@ -326,4 +326,160 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     r = await app.inject({ url: '/owner', headers: { cookie } });
     assert.match(r.body, /owner sign-in/, 'signed out session no longer works');
   });
+
+  test('members, offers and settlements from tills', async () => {
+    const milk = { id: 'p-milk', name: 'Milk 2L', priceCents: 350, costCents: 260, gstFree: true, barcodes: ['9300633603000'], ageRestricted: false };
+    const beer = { id: 'p-beer', name: 'Lager 6pk', priceCents: 2499, costCents: 1700, barcodes: ['9300830006375'], ageRestricted: true };
+    let r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [milk, beer] } });
+    assert.equal(r.statusCode, 200, r.body);
+    await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ ...beer, ageRestricted: undefined }] } });
+    assert.equal((await pool.query(`SELECT age_restricted FROM products WHERE id = 'p-beer'`)).rows[0].age_restricted, true, 'kept when a till leaves it out');
+
+    r = await app.inject({ method: 'PUT', url: '/v1/members', headers: h, payload: { members: [{ id: 'm-1', name: 'Priya', phone: '0412 345 678', cardCode: 'M1' }] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ method: 'PUT', url: '/v1/members', headers: h, payload: { members: [{ id: 'm-2', name: 'Copy', cardCode: 'M1' }] } });
+    assert.equal(r.statusCode, 400, 'a member card is used once');
+    r = await app.inject({ method: 'PUT', url: '/v1/members', headers: other, payload: { members: [{ id: 'm-1', name: 'Hijack' }] } });
+    assert.equal(r.statusCode, 400, 'another store cannot overwrite a member');
+    r = await app.inject({ url: '/v1/members', headers: h });
+    assert.deepEqual(r.json().members.map((m: { name: string }) => m.name), ['Priya']);
+    const cursor = r.json().cursor;
+    r = await app.inject({ url: `/v1/members?since=${encodeURIComponent(cursor)}`, headers: h });
+    assert.equal(r.json().members.length, 0);
+    assert.equal((await app.inject({ url: '/v1/members', headers: other })).json().members.length, 0);
+
+    // Below cost is raised to cost: 260 GST-free.
+    r = await app.inject({ method: 'PUT', url: '/v1/offers', headers: h, payload: { offers: [{ id: 'o-1', productId: 'p-milk', priceCents: 100, label: 'Near expiry', endsAt: '2099-01-01T00:00:00Z' }] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ url: '/v1/offers', headers: h });
+    assert.equal(r.json().offers[0].priceCents, 260);
+    r = await app.inject({ method: 'PUT', url: '/v1/offers', headers: other, payload: { offers: [{ id: 'o-x', productId: 'p-milk', priceCents: 100, label: 'x' }] } });
+    assert.equal(r.statusCode, 400, 'offer on another store\'s product refused');
+
+    const sale = {
+      id: '0193c0de-0000-7000-8000-0000000000m1', registerId: 'reg-1', status: 'completed', createdAt: '2026-12-19T11:00:00+11:00',
+      memberId: 'm-1', ageVerified: true,
+      lines: [
+        { id: 'lm1', productId: 'p-milk', name: 'Milk 2L', quantity: 1, unitPriceCents: 260, shelfPriceCents: 350, costCents: 260, gstFree: true, priceNote: 'Near expiry' },
+        { id: 'lm2', productId: 'p-beer', name: 'Lager 6pk', quantity: 1, unitPriceCents: 2499, shelfPriceCents: 2499, costCents: 1700, gstFree: false },
+      ],
+      payments: [{ id: 'pm1', tender: 'card', amountCents: 2759 }],
+    };
+    r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });
+    assert.equal(r.statusCode, 200, r.body);
+    const saved = (await pool.query(`SELECT member_id, age_verified FROM sales WHERE id = $1`, [sale.id])).rows[0];
+    assert.deepEqual(saved, { member_id: 'm-1', age_verified: true });
+    assert.equal((await pool.query(`SELECT price_note FROM sale_lines WHERE id = 'lm1'`)).rows[0].price_note, 'Near expiry');
+
+    const settlement = {
+      id: 'st-1', registerId: 'reg-1', tradingDay: '2026-12-19', salesCents: 2759, byTender: { card: 2759 }, floatCents: 20000,
+      expectedCashCents: 20000, countedCashCents: 19950, cardSystemCents: 2759, cardTerminalCents: 2759, createdAt: '2026-12-19T21:00:00+11:00',
+      from: 'ignored extra field',
+    };
+    for (let i = 0; i < 2; i++) {
+      r = await app.inject({ method: 'POST', url: '/v1/sync/settlements', headers: h, payload: { settlements: [settlement] } });
+      assert.equal(r.statusCode, 200, r.body);
+    }
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM settlements`)).rows[0].n, 1, 'idempotent');
+  });
+
+  test('owner back office: products, offers, members, reports, orders', async () => {
+    const formHeaders = (cookie: string) => ({ cookie, 'content-type': 'application/x-www-form-urlencoded' });
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    let r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'owner@test.example', password: 'correct horse 1' }) });
+    assert.equal(r.statusCode, 303, r.body);
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    const post = (url: string, o: Record<string, string>) => app.inject({ method: 'POST', url, headers: formHeaders(cookie), payload: enc(o) });
+
+    r = await app.inject({ url: '/owner/products', headers: { cookie } });
+    assert.match(r.body, /Milk 2L/);
+    assert.match(r.body, /18\+/);
+    assert.equal((await app.inject({ url: '/owner/products' })).statusCode, 303, 'needs sign-in');
+
+    // New product below cost needs the tick.
+    const p = { name: 'Bread', category: 'Bakery', barcodes: '9310055536000', price: '2.00', cost: '2.50', gstFree: '1', active: '1' };
+    r = await post('/owner/products', p);
+    assert.match(r.body, /below cost/);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM products WHERE name = 'Bread'`)).rows[0].n, 0);
+    r = await post('/owner/products', { ...p, belowCost: '1' });
+    assert.equal(r.statusCode, 303);
+    const bread = (await pool.query(`SELECT * FROM products WHERE name = 'Bread'`)).rows[0];
+    assert.deepEqual([bread.store_id, Number(bread.price_cents), Number(bread.cost_cents), bread.gst_free], ['store-test', 200, 250, true]);
+    r = await post('/owner/products', { name: 'Copy', barcodes: '9310055536000', price: '3', cost: '1', active: '1' });
+    assert.match(r.body, /already used by Bread/);
+    r = await app.inject({ method: 'POST', url: '/owner/products', headers: { ...formHeaders(cookie), origin: 'https://evil.example' }, payload: enc({ ...p, name: 'Evil', belowCost: '1' }) });
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM products WHERE name = 'Evil'`)).rows[0].n, 0, 'cross-site save refused');
+    // Edit keeps the id; the till pulls the change.
+    r = await post('/owner/products', { id: bread.id, name: 'White Bread', barcodes: '9310055536000', price: '4.00', cost: '2.50', memberPrice: '3.50', gstFree: '1', active: '1' });
+    assert.equal(r.statusCode, 303, r.body);
+    r = await app.inject({ url: '/v1/products', headers: h });
+    const pulled = r.json().products.find((x: { id: string }) => x.id === bread.id);
+    assert.deepEqual([pulled.name, pulled.priceCents, pulled.memberPriceCents], ['White Bread', 400, 350]);
+
+    r = await post('/owner/offers', { product: '9310055536000', price: '1.00', label: 'Member special', membersOnly: '1', ends: '2099-01-01' });
+    assert.equal(r.statusCode, 303, r.body);
+    assert.match(decodeURIComponent(String(r.headers.location)), /sells at \$2\.50/);
+    r = await app.inject({ url: '/owner/offers', headers: { cookie } });
+    assert.match(r.body, /White Bread/);
+    r = await post('/owner/offers', { product: 'Nothing like this', price: '1.00', label: 'x' });
+    assert.match(r.body, /No product with that name/);
+
+    r = await post('/owner/members', { name: 'Tom', phone: '0400 111 222', cardCode: 'M2' });
+    assert.equal(r.statusCode, 303);
+    r = await post('/owner/members', { name: 'Tom again', phone: '0400111222' });
+    assert.match(r.body, /already has this phone/);
+    r = await app.inject({ url: '/owner/members?q=0412', headers: { cookie } });
+    assert.match(r.body, /Priya/);
+    assert.doesNotMatch(r.body, /<td>Tom/);
+
+    r = await app.inject({ url: '/owner/reports?by=product&from=2026-12-19&to=2026-12-19', headers: { cookie } });
+    assert.match(r.body, /Lager 6pk/);
+    assert.match(r.body, /\$27\.59/);
+    r = await app.inject({ url: '/owner/reports?by=category&from=2026-12-19&to=2026-12-19&download=1', headers: { cookie } });
+    assert.match(String(r.headers['content-type']), /text\/csv/);
+    assert.match(r.body, /^Category,Quantity/);
+    r = await app.inject({ url: '/owner/reports?by=gst&from=2026-12-19&to=2026-12-19', headers: { cookie } });
+    assert.match(r.body, /G3 GST-free sales/);
+    assert.match(r.body, /\$2\.60/);
+    assert.match(r.body, /\$2\.27/, '1A: GST in the beer');
+    r = await app.inject({ url: '/owner/reports?by=hour&from=2026-12-19&to=2026-12-19', headers: { cookie } });
+    assert.match(r.body, /11:00/);
+
+    r = await app.inject({ url: '/owner?date=2026-12-19', headers: { cookie } });
+    assert.match(r.body, /End of day/);
+    assert.match(r.body, /-\$0\.50/);
+
+    // Supplier and a suggested order from what is running low (store default 12).
+    r = await post('/owner/suppliers', { name: 'Dairy Co', phone: '02 9000 1111' });
+    assert.equal(r.statusCode, 303);
+    const supplier = (await pool.query(`SELECT id FROM suppliers WHERE name = 'Dairy Co'`)).rows[0].id;
+    r = await post('/owner/orders', { supplierId: supplier, suggest: '1' });
+    assert.equal(r.statusCode, 303);
+    const orderUrl = String(r.headers.location);
+    const orderId = orderUrl.split('/').pop()!;
+    r = await app.inject({ url: orderUrl, headers: { cookie } });
+    assert.match(r.body, /Purchase order 1/);
+    assert.match(r.body, /Milk 2L/, 'milk is below the alert level');
+    r = await post(`${orderUrl}/lines`, { product: '9300830006375', quantity: '2', cost: '17.50' });
+    assert.equal(r.statusCode, 303);
+    r = await post(`${orderUrl}/ordered`, {});
+    const beerLine = (await pool.query(`SELECT l.id FROM purchase_order_lines l WHERE l.order_id = $1 AND l.product_id = 'p-beer'`, [orderId])).rows[0].id;
+    const before = Number((await pool.query(`SELECT coalesce(sum(quantity), 0) AS n FROM stock_movements WHERE product_id = 'p-beer'`)).rows[0].n);
+    r = await post(`${orderUrl}/receive`, { [`q_${beerLine}`]: '1', [`c_${beerLine}`]: '18.00' });
+    assert.equal(r.statusCode, 303);
+    const after = Number((await pool.query(`SELECT coalesce(sum(quantity), 0) AS n FROM stock_movements WHERE product_id = 'p-beer'`)).rows[0].n);
+    assert.equal(after - before, 1, 'the short delivery is what was received');
+    assert.equal(Number((await pool.query(`SELECT cost_cents FROM products WHERE id = 'p-beer'`)).rows[0].cost_cents), 1800);
+    r = await post(`${orderUrl}/receive`, {});
+    const again = Number((await pool.query(`SELECT coalesce(sum(quantity), 0) AS n FROM stock_movements WHERE product_id = 'p-beer'`)).rows[0].n);
+    assert.equal(again, after, 'received once only');
+
+    // Another store's owner cannot see the order.
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'other@test.example', password: 'another pass 2' }) });
+    const otherCookie = String(r.headers['set-cookie']).split(';')[0]!;
+    r = await app.inject({ url: orderUrl, headers: { cookie: otherCookie } });
+    assert.equal(r.statusCode, 303);
+    r = await app.inject({ url: '/owner/members', headers: { cookie: otherCookie } });
+    assert.doesNotMatch(r.body, /Priya/);
+  });
 });

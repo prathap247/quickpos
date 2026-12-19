@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../domain/member.dart';
+import '../domain/offer.dart';
 import '../domain/product.dart';
 
 /// The API refused or could not be reached.
@@ -116,6 +118,9 @@ class ApiClient {
         'shift' => _send('POST', '/v1/sync/shifts', body: {'shifts': items}),
         'product' => _send('PUT', '/v1/products', body: {'products': items}),
         'stock' => _send('POST', '/v1/sync/stock', body: {'moves': items}),
+        'member' => _send('PUT', '/v1/members', body: {'members': items}),
+        'offer' => _send('PUT', '/v1/offers', body: {'offers': items}),
+        'settlement' => _send('POST', '/v1/sync/settlements', body: {'settlements': items}),
         _ => throw ApiException('unknown outbox kind $kind', status: 400),
       };
 
@@ -127,6 +132,18 @@ class ApiClient {
       for (final l in (j['levels'] as List).cast<Map<String, dynamic>>())
         l['productId'] as String: (l['onHand'] as num).toInt()
     }, (j['lowStockDefault'] as num?)?.toInt());
+  }
+
+  /// Members changed since [since], and the next cursor.
+  Future<(List<Member>, String?)> members({String? since, int limit = 500}) async {
+    final j = await _send('GET', '/v1/members', query: {'limit': '$limit', 'since': ?since});
+    return ([for (final m in (j['members'] as List).cast<Map<String, dynamic>>()) Member.fromApi(m)], j['cursor'] as String?);
+  }
+
+  /// Offers changed since [since] (ended ones too), and the next cursor.
+  Future<(List<Offer>, String?)> offers({String? since, int limit = 500}) async {
+    final j = await _send('GET', '/v1/offers', query: {'limit': '$limit', 'since': ?since});
+    return ([for (final o in (j['offers'] as List).cast<Map<String, dynamic>>()) Offer.fromApi(o)], j['cursor'] as String?);
   }
 
   void close() => _http.close();

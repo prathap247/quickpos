@@ -55,6 +55,9 @@ class Checkout {
       totalCents: basket.totalCents,
       gstCents: basket.gstCents,
       roundingCents: plan.roundingCents,
+      memberId: basket.member?.id,
+      memberName: basket.member?.name,
+      ageVerified: basket.ageVerified,
     );
   }
 

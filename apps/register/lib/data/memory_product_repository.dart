@@ -29,6 +29,9 @@ class MemoryProductRepository implements ProductRepository {
   }
 
   @override
+  Future<Product?> byId(String id) async => _items[id];
+
+  @override
   Future<List<Product>> search(String query, {int limit = 60}) async {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return _sorted.take(limit).toList();

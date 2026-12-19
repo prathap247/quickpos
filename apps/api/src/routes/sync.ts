@@ -16,6 +16,8 @@ const SaleLine = z.object({
   costCents: int.min(0),
   gstFree: z.boolean(),
   originalLineId: z.string().max(64).nullish(),
+  /** Why the price differs from the shelf: "Member price", an offer label. */
+  priceNote: z.string().max(100).nullish(),
 });
 
 const Payment = z.object({
@@ -39,6 +41,9 @@ export const SaleInput = z.object({
   roundingCents: int.min(-2).max(2).default(0),
   lines: z.array(SaleLine).min(1).max(500),
   payments: z.array(Payment).max(10).default([]),
+  memberId: z.string().max(64).nullish(),
+  /** The cashier checked ID for an 18+ item. */
+  ageVerified: z.boolean().default(false),
 });
 export type SaleInput = z.infer<typeof SaleInput>;
 
@@ -87,10 +92,10 @@ export const syncRoutes =
           const t = saleTotals(s);
           const ins = await client.query(
             `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at,
-                                original_sale_id, approved_by)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
+                                original_sale_id, approved_by, member_id, age_verified)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (id) DO NOTHING`,
             [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt,
-             s.originalSaleId ?? null, s.approvedBy ?? null],
+             s.originalSaleId ?? null, s.approvedBy ?? null, s.memberId ?? null, s.ageVerified],
           );
           if (ins.rowCount === 0) {
             duplicates.push(s.id);
@@ -99,10 +104,10 @@ export const syncRoutes =
           for (const l of s.lines) {
             await client.query(
               `INSERT INTO sale_lines (id, sale_id, product_id, name, quantity, unit_price_cents, shelf_price_cents, cost_cents, gst_free,
-                                       original_line_id)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+                                       original_line_id, price_note)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
               [l.id, s.id, l.productId, l.name, l.quantity, l.unitPriceCents, l.shelfPriceCents, l.costCents, l.gstFree,
-               l.originalLineId ?? null],
+               l.originalLineId ?? null, l.priceNote ?? null],
             );
             if (s.status !== 'voided') {
               // Stock moves only for products this store knows about.

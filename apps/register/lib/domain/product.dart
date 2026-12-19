@@ -13,6 +13,7 @@ class Product {
     this.category,
     this.updatedAt,
     this.reorderAt,
+    this.ageRestricted = false,
   });
 
   final String id;
@@ -28,6 +29,9 @@ class Product {
   /// Low stock alert at this many or fewer. Null uses the store default.
   final int? reorderAt;
 
+  /// Alcohol and tobacco: the cashier confirms the customer is 18 or over.
+  final bool ageRestricted;
+
   /// Shape of PUT /v1/products (apps/api/src/routes/products.ts).
   Map<String, Object?> toSyncJson() => {
         'id': id,
@@ -40,6 +44,7 @@ class Product {
         'barcodes': barcodes,
         'active': true,
         'reorderAt': reorderAt,
+        'ageRestricted': ageRestricted,
       };
 
   /// A product from GET /v1/products.
@@ -54,6 +59,7 @@ class Product {
         barcodes: [for (final b in (j['barcodes'] as List? ?? const [])) b as String],
         updatedAt: j['updatedAt'] == null ? null : DateTime.parse(j['updatedAt'] as String),
         reorderAt: j['reorderAt'] as int?,
+        ageRestricted: j['ageRestricted'] as bool? ?? false,
       );
 
   Product copyWith({
@@ -64,6 +70,7 @@ class Product {
     bool? gstFree,
     String? category,
     int? Function()? reorderAt,
+    bool? ageRestricted,
   }) =>
       Product(
         id: id,
@@ -76,5 +83,6 @@ class Product {
         category: category ?? this.category,
         updatedAt: updatedAt,
         reorderAt: reorderAt == null ? this.reorderAt : reorderAt(),
+        ageRestricted: ageRestricted ?? this.ageRestricted,
       );
 }

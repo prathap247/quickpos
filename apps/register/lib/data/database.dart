@@ -8,7 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 /// of the catalogue and saves every sale here first, so it keeps selling
 /// when the internet drops. Shapes mirror the API's PostgreSQL schema.
 class LocalDb {
-  static const version = 8;
+  static const version = 9;
 
   /// Ordered migrations. Never edit one that has shipped; add a new entry.
   static const List<List<String>> migrations = [
@@ -158,6 +158,52 @@ class LocalDb {
     // v8: low stock alert level per product (null = store default).
     [
       'ALTER TABLE products ADD COLUMN reorder_at INTEGER',
+    ],
+    // v9: members, offers, age check, parked sales, end-of-day settlement.
+    [
+      'ALTER TABLE products ADD COLUMN age_restricted INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE sales ADD COLUMN member_id TEXT',
+      'ALTER TABLE sales ADD COLUMN member_name TEXT',
+      'ALTER TABLE sales ADD COLUMN age_verified INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE sale_lines ADD COLUMN price_note TEXT',
+      '''CREATE TABLE members (
+           id TEXT PRIMARY KEY,
+           name TEXT NOT NULL,
+           phone_digits TEXT,
+           phone TEXT,
+           email TEXT,
+           card_code TEXT,
+           active INTEGER NOT NULL DEFAULT 1,
+           updated_at TEXT NOT NULL
+         )''',
+      'CREATE INDEX members_phone ON members(phone_digits)',
+      'CREATE INDEX members_card ON members(card_code)',
+      'CREATE INDEX members_name ON members(name COLLATE NOCASE)',
+      '''CREATE TABLE offers (
+           id TEXT PRIMARY KEY,
+           product_id TEXT NOT NULL,
+           price_cents INTEGER NOT NULL,
+           label TEXT NOT NULL,
+           members_only INTEGER NOT NULL DEFAULT 0,
+           starts_at TEXT,
+           ends_at TEXT,
+           active INTEGER NOT NULL DEFAULT 1,
+           updated_at TEXT NOT NULL
+         )''',
+      'CREATE INDEX offers_product ON offers(product_id)',
+      '''CREATE TABLE parked_sales (
+           id TEXT PRIMARY KEY,
+           label TEXT,
+           staff_name TEXT,
+           payload TEXT NOT NULL,
+           created_at TEXT NOT NULL
+         )''',
+      '''CREATE TABLE settlements (
+           id TEXT PRIMARY KEY,
+           trading_day TEXT NOT NULL,
+           payload TEXT NOT NULL,
+           created_at TEXT NOT NULL
+         )''',
     ],
   ];
 

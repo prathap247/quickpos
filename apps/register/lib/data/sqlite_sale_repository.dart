@@ -1,7 +1,9 @@
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../domain/sale.dart';
+import '../domain/shift.dart';
 import 'sale_repository.dart';
+import 'staff_repository.dart';
 import 'stock_repository.dart';
 
 class SqliteSaleRepository implements SaleRepository {
@@ -14,10 +16,11 @@ class SqliteSaleRepository implements SaleRepository {
         final inserted = await txn.rawInsert(
           '''INSERT OR IGNORE INTO sales (id, status, total_cents, gst_cents,
                rounding_cents, created_at, number, register_id, shift_id,
-               original_sale_id, approved_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+               original_sale_id, approved_by, member_id, member_name, age_verified)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
           [sale.id, sale.status.name, sale.totalCents, sale.gstCents, sale.roundingCents, created,
-            sale.number, sale.registerId, sale.shiftId, sale.originalSaleId, sale.approvedBy],
+            sale.number, sale.registerId, sale.shiftId, sale.originalSaleId, sale.approvedBy,
+            sale.memberId, sale.memberName, sale.ageVerified ? 1 : 0],
         );
         if (inserted == 0) return; // already saved
         final b = txn.batch();
@@ -29,6 +32,7 @@ class SqliteSaleRepository implements SaleRepository {
             'shelf_price_cents': l.shelfPriceCents,
             'cost_cents': l.costCents, 'gst_free': l.gstFree ? 1 : 0,
             'original_line_id': l.originalLineId,
+            'price_note': l.priceNote,
           });
         }
         for (final p in sale.payments) {
@@ -87,6 +91,9 @@ class SqliteSaleRepository implements SaleRepository {
       status: SaleStatus.values.byName(r['status'] as String),
       originalSaleId: r['original_sale_id'] as String?,
       approvedBy: r['approved_by'] as String?,
+      memberId: r['member_id'] as String?,
+      memberName: r['member_name'] as String?,
+      ageVerified: (r['age_verified'] as int? ?? 0) == 1,
       totalCents: r['total_cents'] as int,
       gstCents: r['gst_cents'] as int,
       roundingCents: r['rounding_cents'] as int,
@@ -102,6 +109,7 @@ class SqliteSaleRepository implements SaleRepository {
             costCents: l['cost_cents'] as int,
             gstFree: (l['gst_free'] as int) == 1,
             originalLineId: l['original_line_id'] as String?,
+            priceNote: l['price_note'] as String?,
           )
       ],
       payments: [
@@ -146,4 +154,8 @@ class SqliteSaleRepository implements SaleRepository {
     await db.insert('settings', {'key': 'register_id', 'value': id});
     return id;
   }
+
+  @override
+  Future<ShiftTotals> totalsBetween(DateTime from, DateTime to) => sqliteTotals(
+      _db, 'created_at >= ? AND created_at < ?', [from.toUtc().toIso8601String(), to.toUtc().toIso8601String()]);
 }

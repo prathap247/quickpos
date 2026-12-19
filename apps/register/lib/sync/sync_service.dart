@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../data/member_repository.dart';
 import '../data/product_repository.dart';
 import '../data/stock_repository.dart';
 import 'api_client.dart';
@@ -54,6 +55,8 @@ class SyncService {
   SyncService({
     required this.db,
     required this.products,
+    this.members,
+    this.offers,
     ApiClient Function(String url, String? deviceKey)? clientFor,
     DateTime Function()? clock,
     this.batchSize = 100,
@@ -64,6 +67,10 @@ class SyncService {
 
   final Database db;
   final ProductRepository products;
+
+  /// Pulled after products, when given.
+  final MemberRepository? members;
+  final OfferRepository? offers;
   final ApiClient Function(String url, String? deviceKey) _clientFor;
   final DateTime Function() _clock;
   final int batchSize;
@@ -107,6 +114,8 @@ class SyncService {
     await _set('store_name', c?.storeName);
     if (old?.url != c?.url || old?.storeId != c?.storeId) {
       await _set('product_cursor', null);
+      await _set('member_cursor', null);
+      await _set('offer_cursor', null);
       await _set('catalogue_checked', null);
     }
     _failures = 0;
@@ -187,6 +196,8 @@ class SyncService {
       await _seedCatalogue(client);
       await _push(client);
       await _pull(client);
+      if (members != null) await _pullList('member_cursor', (since) => client.members(since: since, limit: pullLimit), members!.applyFromServer);
+      if (offers != null) await _pullList('offer_cursor', (since) => client.offers(since: since, limit: pullLimit), offers!.applyFromServer);
       final stock = await client.stockLevels();
       await SqliteStockRepository.applyLevels(db, stock.levels);
       if (stock.lowStockDefault != null) await _set('low_stock_default', '${stock.lowStockDefault}');
@@ -289,6 +300,20 @@ class SyncService {
         await _set('product_cursor', cursor);
       }
       if (page.length < limit) return;
+    }
+  }
+
+  Future<void> _pullList<T>(String key, Future<(List<T>, String?)> Function(String? since) fetch,
+      Future<void> Function(List<T>) apply) async {
+    var cursor = await _setting(key);
+    while (true) {
+      final (items, next) = await fetch(cursor);
+      if (items.isNotEmpty) await apply(items);
+      if (next != null && next != cursor) {
+        cursor = next;
+        await _set(key, cursor);
+      }
+      if (items.length < pullLimit) return;
     }
   }
 

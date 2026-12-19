@@ -1,4 +1,5 @@
 import '../domain/sale.dart';
+import '../domain/shift.dart';
 
 /// Where finished sales are kept on the register.
 abstract class SaleRepository {
@@ -20,6 +21,29 @@ abstract class SaleRepository {
 
   /// Sales saved but not yet sent to the API.
   Future<int> pendingSyncCount();
+
+  /// Takings between two times (end-of-day settlement).
+  Future<ShiftTotals> totalsBetween(DateTime from, DateTime to);
+}
+
+/// Adds up sales and refunds by tender.
+ShiftTotals totalsOf(Iterable<CompletedSale> all) {
+  final mine = all.where((s) => !s.isRefund);
+  final refunds = all.where((s) => s.isRefund);
+  final pays = all.expand((s) => s.payments);
+  final byTender = <String, int>{};
+  for (final p in pays) {
+    byTender[p.tender.name] = (byTender[p.tender.name] ?? 0) + p.amountCents;
+  }
+  return ShiftTotals(
+    saleCount: mine.length,
+    salesCents: mine.fold(0, (t, s) => t + s.totalCents),
+    cashCents: pays.where((p) => p.inDrawer).fold(0, (t, p) => t + p.amountCents),
+    byTender: byTender,
+    manualCardCount: pays.where((p) => p.confirmedManually).length,
+    refundCount: refunds.length,
+    refundCents: refunds.fold(0, (t, s) => t - s.totalCents),
+  );
 }
 
 class SaleSummary {
@@ -74,4 +98,8 @@ class MemorySaleRepository implements SaleRepository {
 
   @override
   Future<int> pendingSyncCount() async => outbox.length;
+
+  @override
+  Future<ShiftTotals> totalsBetween(DateTime from, DateTime to) async =>
+      totalsOf(sales.where((s) => !s.createdAt.isBefore(from) && s.createdAt.isBefore(to)));
 }

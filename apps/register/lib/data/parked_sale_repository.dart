@@ -1,0 +1,114 @@
+import 'dart:convert';
+
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../domain/basket.dart';
+import '../domain/member.dart';
+
+/// A sale put aside (customer forgot their wallet, a price check) so the
+/// till can serve the next customer. Kept on this till until recalled.
+class ParkedSale {
+  const ParkedSale({
+    required this.id,
+    required this.lines,
+    required this.createdAt,
+    this.label,
+    this.staffName,
+    this.member,
+    this.ageVerified = false,
+  });
+
+  final String id;
+  final List<BasketLine> lines;
+  final DateTime createdAt;
+
+  /// What the cashier typed to find it again, such as "Blue shirt".
+  final String? label;
+  final String? staffName;
+  final Member? member;
+  final bool ageVerified;
+
+  int get totalCents => lines.fold(0, (s, l) => s + l.totalCents);
+  int get itemCount => lines.fold(0, (s, l) => s + l.quantity);
+
+  String toPayload() => jsonEncode({
+        'lines': [for (final l in lines) l.toJson()],
+        'member': member == null ? null : {...member!.toSyncJson()},
+        'ageVerified': ageVerified,
+      });
+
+  static ParkedSale fromPayload(String id, String payload,
+      {required DateTime createdAt, String? label, String? staffName}) {
+    final j = jsonDecode(payload) as Map<String, dynamic>;
+    final m = j['member'] as Map<String, dynamic>?;
+    return ParkedSale(
+      id: id,
+      createdAt: createdAt,
+      label: label,
+      staffName: staffName,
+      lines: [for (final l in (j['lines'] as List).cast<Map<String, dynamic>>()) BasketLine.fromJson(l)],
+      member: m == null ? null : Member.fromApi(m),
+      ageVerified: j['ageVerified'] as bool? ?? false,
+    );
+  }
+}
+
+abstract class ParkedSaleRepository {
+  Future<void> park(ParkedSale sale);
+
+  /// Oldest first.
+  Future<List<ParkedSale>> all();
+
+  /// Removes and returns the parked sale, or null if another tap took it.
+  Future<ParkedSale?> take(String id);
+}
+
+class MemoryParkedSaleRepository implements ParkedSaleRepository {
+  final _sales = <ParkedSale>[];
+
+  @override
+  Future<void> park(ParkedSale sale) async =>
+      // Round trip through JSON like SQLite does, so lines are copies.
+      _sales.add(ParkedSale.fromPayload(sale.id, sale.toPayload(),
+          createdAt: sale.createdAt, label: sale.label, staffName: sale.staffName));
+
+  @override
+  Future<List<ParkedSale>> all() async => List.of(_sales);
+
+  @override
+  Future<ParkedSale?> take(String id) async {
+    final i = _sales.indexWhere((s) => s.id == id);
+    return i < 0 ? null : _sales.removeAt(i);
+  }
+}
+
+class SqliteParkedSaleRepository implements ParkedSaleRepository {
+  SqliteParkedSaleRepository(this._db);
+  final Database _db;
+
+  @override
+  Future<void> park(ParkedSale s) => _db.insert('parked_sales', {
+        'id': s.id,
+        'label': s.label,
+        'staff_name': s.staffName,
+        'payload': s.toPayload(),
+        'created_at': s.createdAt.toUtc().toIso8601String(),
+      });
+
+  ParkedSale _fromRow(Map<String, Object?> r) => ParkedSale.fromPayload(r['id'] as String, r['payload'] as String,
+      createdAt: DateTime.parse(r['created_at'] as String),
+      label: r['label'] as String?,
+      staffName: r['staff_name'] as String?);
+
+  @override
+  Future<List<ParkedSale>> all() async =>
+      [for (final r in await _db.query('parked_sales', orderBy: 'created_at')) _fromRow(r)];
+
+  @override
+  Future<ParkedSale?> take(String id) => _db.transaction((txn) async {
+        final r = await txn.query('parked_sales', where: 'id = ?', whereArgs: [id]);
+        if (r.isEmpty) return null;
+        await txn.delete('parked_sales', where: 'id = ?', whereArgs: [id]);
+        return _fromRow(r.first);
+      });
+}

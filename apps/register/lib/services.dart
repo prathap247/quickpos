@@ -1,12 +1,18 @@
 import 'package:uuid/uuid.dart';
 
+import 'data/member_repository.dart';
+import 'data/parked_sale_repository.dart';
 import 'data/product_repository.dart';
 import 'data/sale_repository.dart';
+import 'data/settings_repository.dart';
+import 'data/settlement_repository.dart';
 import 'data/staff_repository.dart';
 import 'data/stock_repository.dart';
 import 'domain/checkout.dart';
 import 'domain/store.dart';
 import 'hardware/hardware.dart';
+import 'hardware/network_printer.dart';
+import 'receipt/receipt_builder.dart';
 import 'sync/sync_service.dart';
 
 /// Everything the register screens need, built once at start-up.
@@ -23,10 +29,20 @@ class RegisterServices {
     this.demoHints = false,
     this.sync,
     this.stock,
+    MemberRepository? members,
+    OfferRepository? offers,
+    ParkedSaleRepository? parked,
+    SettingsRepository? settings,
+    SettlementRepository? settlements,
     String Function()? newId,
     DateTime Function()? clock,
   })  : newId = newId ?? const Uuid().v7,
-        clock = clock ?? DateTime.now;
+        clock = clock ?? DateTime.now,
+        members = members ?? MemoryMemberRepository(),
+        offers = offers ?? MemoryOfferRepository(),
+        parked = parked ?? MemoryParkedSaleRepository(),
+        settings = settings ?? MemorySettingsRepository(),
+        settlements = settlements ?? MemorySettlementRepository();
 
   final ProductRepository products;
   final SaleRepository sales;
@@ -37,7 +53,9 @@ class RegisterServices {
   /// the register (some widget tests do this).
   final StaffRepository? staff;
   final ShiftRepository? shifts;
-  final StoreInfo store;
+
+  /// Store details for receipts; changed on the store details screen.
+  StoreInfo store;
 
   /// Shows the demo PINs on the login screen (browser preview only).
   final bool demoHints;
@@ -48,8 +66,19 @@ class RegisterServices {
 
   /// Stock on hand, deliveries, adjustments and counts. Null hides stock.
   final StockRepository? stock;
+  final MemberRepository members;
+  final OfferRepository offers;
+  final ParkedSaleRepository parked;
+  final SettingsRepository settings;
+  final SettlementRepository settlements;
   final String Function() newId;
   final DateTime Function() clock;
 
   String get registerId => checkout.registerId;
+
+  /// The network printer, when this till drives one (not in the preview).
+  NetworkPrinter? get networkPrinter => switch (hardware.printer) { NetworkPrinter p => p, _ => null };
+
+  /// Receipts laid out for this till's paper width.
+  ReceiptBuilder get receipts => ReceiptBuilder(store, width: networkPrinter?.settings.columns ?? 42);
 }
