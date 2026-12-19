@@ -154,9 +154,17 @@ class CompletedSale {
     this.memberId,
     this.memberName,
     this.ageVerified = false,
+    this.staffId,
+    this.staffName,
+    this.startedAt,
   });
 
   final String id;
+
+  /// Who served the customer, and when the first item was scanned.
+  final String? staffId;
+  final String? staffName;
+  final DateTime? startedAt;
 
   /// The member on the sale, if any.
   final String? memberId;
@@ -200,6 +208,9 @@ class CompletedSale {
         if (approvedBy != null) 'approvedBy': approvedBy,
         if (memberId != null) 'memberId': memberId,
         if (ageVerified) 'ageVerified': true,
+        if (staffId != null) 'staffId': staffId,
+        if (staffName != null) 'staffName': staffName,
+        if (startedAt != null) 'startedAt': _isoWithOffset(startedAt!),
         'createdAt': _isoWithOffset(createdAt),
         'roundingCents': roundingCents,
         'lines': [

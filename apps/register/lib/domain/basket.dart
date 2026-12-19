@@ -207,6 +207,11 @@ class Basket extends ChangeNotifier {
   /// The cashier confirmed the customer is 18 or over (alcohol, tobacco).
   bool ageVerified = false;
 
+  /// When the first item went on this bill (or a parked bill came back):
+  /// the owner's cashier speed counts from here to payment.
+  DateTime? get startedAt => _startedAt;
+  DateTime? _startedAt;
+
   bool get needsAgeCheck => !ageVerified && _lines.any((l) => l.ageRestricted);
 
   PriceChoice _priceOf(Product p) =>
@@ -242,6 +247,11 @@ class Basket extends ChangeNotifier {
 
   /// Every change: work out multi-buy deals again, then tell the screen.
   void _changed() {
+    if (_lines.isEmpty) {
+      _startedAt = null;
+    } else {
+      _startedAt ??= _clock();
+    }
     _applyDeals();
     notifyListeners();
   }
@@ -301,6 +311,7 @@ class Basket extends ChangeNotifier {
       ..addAll(lines);
     _member = member;
     this.ageVerified = ageVerified;
+    _startedAt = lines.isEmpty ? null : _clock();
     _changed();
   }
 

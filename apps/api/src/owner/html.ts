@@ -62,6 +62,11 @@ tr:last-child td{border-bottom:0}td{transition:background .2s}tr:hover td{backgr
 td.n,th.n{text-align:right}td.n{white-space:nowrap;font-weight:500}
 .mute{color:var(--mute)}.bad{color:var(--bad)}.warn{color:var(--warn)}.ok{color:var(--ok)}.small{font:500 13px/1.4 var(--sans);letter-spacing:0}
 .tag{display:inline-block;font-family:var(--sans);font-size:11.5px;font-weight:600;line-height:1.6;padding:0 8px;border-radius:999px;background:#eef2f7;color:#344054;vertical-align:1px}
+.tile b small{font:700 14px/1 var(--sans);letter-spacing:0;margin-left:6px;vertical-align:4px}
+.tag.live{background:#e6f4ee;color:var(--ok)}.tag.quiet{background:#eef2f7;color:var(--mute)}
+.hours td{padding:6px 12px;vertical-align:middle}.hours .bar{height:9px;border-radius:5px;background:var(--navy-2);min-width:2px;margin:2px 0;animation:grow .7s var(--ease) both;transform-origin:left}
+.hours td:first-child{min-width:0;width:48px;position:static;box-shadow:none;white-space:nowrap}.hours .bar.prev{background:var(--line-2)}.key{display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--navy-2);margin:0 6px 0 0;vertical-align:0}.key.prev{background:var(--line-2)}
+@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}@media (prefers-reduced-motion:reduce){.hours .bar{animation:none}}
 .tag.low{background:#fdf3e1;color:var(--warn)}.tag.refund,.tag.voided{background:#fdecea;color:var(--bad)}
 button,input,select,textarea{font:inherit;color:var(--ink)}
 button,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--brand);color:#fff;border:1px solid var(--brand);border-radius:10px;
@@ -125,8 +130,8 @@ th,td{padding:10px 9px}main nav{display:flex;overflow-x:auto}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media print{header{display:none}header+main{margin:0}body{background:#fff}.card,.tile{box-shadow:none}main>*{animation:none}}`;
 
-export function page(title: string, body: string): string {
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+export function page(title: string, body: string, refreshSeconds?: number): string {
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${refreshSeconds ? `<meta http-equiv="refresh" content="${Math.max(15, Math.floor(refreshSeconds))}">` : ''}
 <meta name="robots" content="noindex"><meta name="theme-color" content="#10223a">
 <link rel="preload" href="/owner/fonts/plus-jakarta-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/owner/fonts/fraunces-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin><title>${esc(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;

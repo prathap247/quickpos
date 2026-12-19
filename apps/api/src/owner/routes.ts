@@ -13,6 +13,7 @@ import { shopRoutes } from './shop.js';
 import { orderRoutes } from './orders.js';
 import { reportRoutes } from './reports.js';
 import { stockRoutes } from './stock.js';
+import { todayRoutes } from './today.js';
 import type { Mailer } from '../alerts/email.js';
 
 /**
@@ -196,6 +197,7 @@ export const ownerRoutes =
     app.register(orderRoutes(pool));
     app.register(shopRoutes(pool));
     app.register(stockRoutes(pool, mail));
+    app.register(todayRoutes(pool));
 
     app.post('/owner/devices/:id/block', async (req, reply) => {
       const o = await owner(req);
@@ -211,6 +213,7 @@ export const ownerRoutes =
   };
 
 const NAV = [
+  ['today', '/owner/today', 'Today'],
   ['sales', '/owner', 'Sales'],
   ['stock', '/owner/stock', 'Stock'],
   ['products', '/owner/products', 'Products'],
