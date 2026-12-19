@@ -247,16 +247,46 @@ void main() {
       expect(find.byKey(const Key('card-charge')), findsOneWidget);
     });
 
-    testWidgets('Uber Eats needs the order number', (tester) async {
+    testWidgets('Uber Eats order number is optional', (tester) async {
       final sales = await pumpRegister(tester, SimulatedTerminal());
       await tap(tester, 'method-ubereats');
       final confirm = find.byKey(const Key('delivery-confirm'));
-      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
       await tester.enterText(find.byKey(const Key('pay-reference')), 'UE-1234');
       await tester.pump();
       await tap(tester, 'delivery-confirm');
       final p = sales.sales.single.payments.single;
       expect((p.tender, p.reference, p.amountCents, p.inDrawer), (Tender.ubereats, 'UE-1234', 580, false));
+    });
+
+    testWidgets('DoorDash closes with one tap and no order number', (tester) async {
+      final sales = await pumpRegister(tester, SimulatedTerminal());
+      await tap(tester, 'method-doordash');
+      await tap(tester, 'delivery-confirm');
+      final p = sales.sales.single.payments.single;
+      expect((p.tender, p.reference), (Tender.doordash, null));
+    });
+
+    testWidgets('split: part cash, rest by card', (tester) async {
+      final sales = await pumpRegister(tester, SimulatedTerminal(auto: TerminalOutcome.approved, delay: Duration.zero));
+      await tap(tester, 'tender-200');
+      await tap(tester, 'split-card');
+      expect(find.byKey(const Key('card-charge')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('remaining'))).data, r'$3.80');
+      await tap(tester, 'card-charge');
+      final pays = sales.sales.single.payments;
+      expect(pays.map((p) => (p.tender, p.amountCents)), [(Tender.cash, 200), (Tender.card, 380)]);
+    });
+
+    testWidgets('manual round off when there is no small change', (tester) async {
+      final sales = await pumpRegister(tester, SimulatedTerminal());
+      // $5.80 due: round down to the nearest $1.
+      await tap(tester, 'round-off');
+      await tap(tester, 'round-100');
+      expect(tester.widget<Text>(find.byKey(const Key('cash-due'))).data, r'$5.00');
+      await tap(tester, 'exact-cash');
+      final s = sales.sales.single;
+      expect((s.roundingCents, s.paidCents), (-80, 500));
     });
 
     testWidgets('bank transfer for part of the sale', (tester) async {

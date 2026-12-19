@@ -9,7 +9,7 @@ import '../domain/offer.dart';
 /// Loyalty members, looked up at the till by phone, card or name.
 abstract class MemberRepository {
   /// Matches card code or phone exactly, or every word of the name.
-  Future<List<Member>> search(String query, {int limit = 20});
+  Future<List<Member>> search(String query, {int limit = 50});
 
   /// A scanned member card, or a full phone number.
   Future<Member?> byCode(String code);
@@ -36,7 +36,7 @@ class MemoryMemberRepository implements MemberRepository {
   final outbox = <Member>[];
 
   @override
-  Future<List<Member>> search(String query, {int limit = 20}) async {
+  Future<List<Member>> search(String query, {int limit = 50}) async {
     final q = query.trim();
     final exact = q.isEmpty ? null : await byCode(q);
     if (exact != null) return [exact];
@@ -83,6 +83,7 @@ class SqliteMemberRepository implements MemberRepository {
         email: r['email'] as String?,
         cardCode: r['card_code'] as String?,
         active: (r['active'] as int) == 1,
+        discountBp: r['discount_bp'] as int? ?? 0,
         updatedAt: DateTime.parse(r['updated_at'] as String),
       );
 
@@ -94,11 +95,12 @@ class SqliteMemberRepository implements MemberRepository {
         'email': m.email,
         'card_code': m.cardCode,
         'active': m.active ? 1 : 0,
+        'discount_bp': m.discountBp,
         'updated_at': (m.updatedAt ?? _clock()).toUtc().toIso8601String(),
       };
 
   @override
-  Future<List<Member>> search(String query, {int limit = 20}) async {
+  Future<List<Member>> search(String query, {int limit = 50}) async {
     final q = query.trim();
     final exact = q.isEmpty ? null : await byCode(q);
     if (exact != null) return [exact];
@@ -211,6 +213,7 @@ class SqliteOfferRepository extends OfferRepository {
         'updated_at': (o.updatedAt ?? _clock()).toUtc().toIso8601String(),
         'buy_quantity': o.buyQuantity,
         'product_ids': jsonEncode(o.productIds),
+        'show_on_receipt': o.showOnReceipt ? 1 : 0,
       };
 
   @override
@@ -227,6 +230,7 @@ class SqliteOfferRepository extends OfferRepository {
             updatedAt: DateTime.parse(r['updated_at'] as String),
             buyQuantity: r['buy_quantity'] as int? ?? 1,
             productIds: [for (final id in jsonDecode(r['product_ids'] as String? ?? '[]') as List) id as String],
+            showOnReceipt: (r['show_on_receipt'] as int? ?? 0) == 1,
           )
       ];
 

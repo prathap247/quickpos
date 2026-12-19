@@ -235,7 +235,7 @@ void main() {
         await tester.tap(find.byKey(Key('pin-$d')));
         await tester.pump();
       }
-      await tap(tester, 'pin-enter');
+      await tester.pumpAndSettle();
       await tap(tester, 'start-shift');
     }
 

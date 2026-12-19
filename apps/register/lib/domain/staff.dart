@@ -16,7 +16,7 @@ enum StaffRole {
 }
 
 /// A person who uses the register. The PIN is never stored, only a salted
-/// hash. A 4 to 6 digit PIN identifies who is at the till; it is not a
+/// hash. A 4 digit PIN identifies who is at the till; it is not a
 /// password for the cloud back office.
 class Staff {
   const Staff({
@@ -62,12 +62,15 @@ class Staff {
     return base64UrlEncode(List<int>.generate(12, (_) => r.nextInt(256)));
   }
 
-  static bool validPin(String pin) => RegExp(r'^\d{4,6}$').hasMatch(pin);
+  static bool validPin(String pin) => RegExp(r'^\d{4}$').hasMatch(pin);
 }
 
 /// First-run staff so a new register can be opened. The owner should change
 /// the PIN straight away; the login screen says so while it is unchanged.
 const defaultOwnerPin = '1234';
+
+/// Every PIN is exactly this many digits, so the pad signs in on the last one.
+const pinLength = 4;
 
 /// A new register starts with one owner, who then adds the team.
 Staff firstOwner() => Staff.withPin(id: 'staff-owner', name: 'Owner', role: StaffRole.owner, pin: defaultOwnerPin);

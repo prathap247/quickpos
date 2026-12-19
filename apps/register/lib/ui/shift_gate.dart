@@ -22,7 +22,8 @@ class RegisterSession {
 
 /// Login → count float → sell → lock or end shift → login.
 /// One open shift per register. Locking keeps the shift and the basket for
-/// the same person; anyone else must wait, or a manager ends that shift.
+/// the same person; anyone else takes over by counting the drawer to close
+/// that shift, then starts their own.
 class ShiftGate extends StatefulWidget {
   const ShiftGate({super.key, required this.services});
   final RegisterServices services;
@@ -38,6 +39,7 @@ class _ShiftGateState extends State<ShiftGate> {
   Staff? _staff;
   Shift? _shift;
   Shift? _ending;
+  bool _handover = false;
   String? _notice;
   final _basket = Basket();
 
@@ -83,19 +85,22 @@ class _ShiftGateState extends State<ShiftGate> {
         _shift = open;
         _stage = _Stage.register;
       });
-    } else if (staff.role.canManage) {
+    } else {
+      // Someone else left their shift open. Anyone may take over the till by
+      // counting the drawer to close that shift, then starting their own.
       if (!mounted) return null;
       final end = await showDialog<bool>(
         context: context,
         builder: (c) => AlertDialog(
           title: Text("${open.staffName}'s shift is still open"),
-          content: const Text('End it now? You will count the drawer and close their shift.'),
+          content: Text('To take over this till, count the drawer to close ${open.staffName}\'s shift. '
+              'Then you count your float and start your own shift.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
             FilledButton(
                 key: const Key('end-other-shift'),
                 onPressed: () => Navigator.pop(c, true),
-                child: Text("End ${open.staffName}'s shift")),
+                child: Text("Close ${open.staffName}'s shift")),
           ],
         ),
       );
@@ -103,11 +108,10 @@ class _ShiftGateState extends State<ShiftGate> {
         setState(() {
           _staff = staff;
           _ending = open;
+          _handover = true;
           _stage = _Stage.endShift;
         });
       }
-    } else {
-      return "${open.staffName}'s shift is still open on this register. Ask them or a manager to end it.";
     }
     return null;
   }
@@ -163,11 +167,13 @@ class _ShiftGateState extends State<ShiftGate> {
 
   void _afterClose() {
     _basket.clear();
+    final next = _handover ? _staff : null;
     setState(() {
       _ending = null;
-      _staff = null;
+      _handover = false;
+      _staff = next;
       _shift = null;
-      _stage = _Stage.login;
+      _stage = next != null ? _Stage.startShift : _Stage.login;
     });
   }
 
@@ -205,6 +211,7 @@ class _ShiftGateState extends State<ShiftGate> {
               _stage = _Stage.login;
             }
             _ending = null;
+            _handover = false;
           }),
           onDone: _afterClose,
         ),

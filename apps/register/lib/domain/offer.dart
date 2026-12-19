@@ -21,6 +21,7 @@ class Offer {
     this.updatedAt,
     this.buyQuantity = 1,
     this.productIds = const [],
+    this.showOnReceipt = false,
   });
 
   final String id;
@@ -29,8 +30,16 @@ class Offer {
   /// Offer price including GST.
   final int priceCents;
 
-  /// Shown on the basket line and the receipt, e.g. "Near expiry".
+  /// A name for staff, e.g. "Near expiry". Shown on the basket line; on
+  /// the receipt only when [showOnReceipt]. May be empty.
   final String label;
+
+  /// Print [label] (and the saving) on the customer's receipt. Off by
+  /// default so offer names stay private.
+  final bool showOnReceipt;
+
+  /// The name the cashier sees: the label, or "Offer" when there is none.
+  String get displayLabel => label.trim().isEmpty ? (membersOnly ? 'Member offer' : 'Offer') : label;
   final bool membersOnly;
   final DateTime? startsAt;
   final DateTime? endsAt;
@@ -56,6 +65,7 @@ class Offer {
         'startsAt': startsAt?.toUtc().toIso8601String(),
         'endsAt': endsAt?.toUtc().toIso8601String(),
         'active': active,
+        'showOnReceipt': showOnReceipt,
         if (isMultiBuy) 'buyQuantity': buyQuantity,
         if (isMultiBuy) 'productIds': dealProducts.toList(),
       };
@@ -72,6 +82,7 @@ class Offer {
         updatedAt: j['updatedAt'] == null ? null : DateTime.parse(j['updatedAt'] as String),
         buyQuantity: j['buyQuantity'] as int? ?? 1,
         productIds: [for (final id in (j['productIds'] as List? ?? const [])) id as String],
+        showOnReceipt: j['showOnReceipt'] as bool? ?? false,
       );
 }
 
@@ -90,11 +101,14 @@ int costFloorCents(int costCents, {required bool gstFree}) {
 
 /// The price a product sells at, and why.
 class PriceChoice {
-  const PriceChoice(this.priceCents, [this.note]);
+  const PriceChoice(this.priceCents, [this.note, this.private = false]);
   final int priceCents;
 
   /// Null for the shelf price; otherwise "Member price" or the offer label.
   final String? note;
+
+  /// The note is for staff only and stays off the receipt.
+  final bool private;
 }
 
 /// Picks the best price for a product: shelf, member price (members only)
@@ -126,19 +140,24 @@ class Pricer {
 
   List<Offer> offersFor(String productId) => _byProduct[productId] ?? const [];
 
-  PriceChoice priceFor(Product p, {required bool member, required DateTime at}) {
+  PriceChoice priceFor(Product p, {required bool member, required DateTime at, int memberDiscountBp = 0}) {
     var best = PriceChoice(p.priceCents);
-    void consider(int price, String note) {
-      if (price < best.priceCents) best = PriceChoice(price, note);
+    void consider(int price, String note, [bool private = false]) {
+      if (price < best.priceCents) best = PriceChoice(price, note, private);
     }
 
     if (member && p.memberPriceCents != null) consider(p.memberPriceCents!, 'Member price');
+    if (member && memberDiscountBp > 0) {
+      final off = (p.priceCents * memberDiscountBp + 5000) ~/ 10000;
+      final pct = memberDiscountBp % 100 == 0 ? '${memberDiscountBp ~/ 100}' : (memberDiscountBp / 100).toString();
+      consider(p.priceCents - off, 'Member $pct% off');
+    }
     for (final o in offersFor(p.id)) {
-      if (o.liveAt(at) && (!o.membersOnly || member)) consider(o.priceCents, o.label);
+      if (o.liveAt(at) && (!o.membersOnly || member)) consider(o.priceCents, o.displayLabel, !o.showOnReceipt);
     }
     if (best.note != null) {
       final floor = costFloorCents(p.costCents, gstFree: p.gstFree);
-      if (best.priceCents < floor) best = PriceChoice(floor < p.priceCents ? floor : p.priceCents, best.note);
+      if (best.priceCents < floor) best = PriceChoice(floor < p.priceCents ? floor : p.priceCents, best.note, best.private);
       if (best.priceCents >= p.priceCents) best = PriceChoice(p.priceCents);
     }
     return best;

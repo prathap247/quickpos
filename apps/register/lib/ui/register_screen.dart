@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/money.dart';
 import '../data/parked_sale_repository.dart';
+import '../data/settings_repository.dart';
 import '../domain/basket.dart';
 import '../domain/offer.dart';
 import '../domain/product.dart';
@@ -13,7 +14,6 @@ import '../domain/scale_barcode.dart';
 import '../domain/sale.dart';
 import '../services.dart';
 import 'checkout_dialogs.dart';
-import 'line_edit_dialog.dart';
 import 'more_menu.dart';
 import 'payment_screen.dart';
 import 'product_edit_screen.dart';
@@ -51,6 +51,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _query = TextEditingController();
   final _queryFocus = FocusNode();
   List<Product> _results = const [];
+  List<String> _categories = const [];
+  String? _category;
   bool _showProfit = true;
   StreamSubscription<String>? _scanSub;
   Timer? _debounce;
@@ -68,6 +70,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     widget.services.offers.changed.addListener(_loadOffers);
     _loadOffers();
     _countParked();
+    _loadCategories();
     _search('');
   }
 
@@ -203,8 +206,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Future<void> _search(String q) async {
     final seq = ++_searchSeq;
-    final r = await widget.services.products.search(q);
+    final cat = _category;
+    final all = cat == null ? null : await widget.services.products.search(q, limit: 5000);
+    final r = all == null ? await widget.services.products.search(q) : all.where((p) => p.category == cat).take(120).toList();
     if (mounted && seq == _searchSeq) setState(() => _results = r);
+  }
+
+  /// The category chips over the product grid.
+  Future<void> _loadCategories() async {
+    final all = await widget.services.products.search('', limit: 5000);
+    final cats = {for (final p in all) if ((p.category ?? '').trim().isNotEmpty) p.category!}.toList()..sort();
+    if (mounted) setState(() => _categories = cats);
+  }
+
+  void _pickCategory(String? c) {
+    setState(() => _category = c);
+    _search(_query.text);
+    _queryFocus.requestFocus();
   }
 
   void _onQueryChanged(String q) {
@@ -307,20 +325,39 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _queryFocus.requestFocus();
   }
 
-  Future<void> _editLine(BasketLine line) async {
-    final edit = await showDialog<LineEdit>(
-      context: context,
-      builder: (_) => LineEditDialog(line: line),
-    );
-    if (edit != null) {
-      if (edit.quantity == 0) {
-        _basket.remove(line.lineId);
-      } else {
-        _basket.setQuantity(line.lineId, edit.quantity);
-        _basket.setUnitPrice(line.lineId, edit.unitPriceCents);
-      }
+  void _setQuantity(BasketLine line, int quantity) {
+    if (quantity <= 0) {
+      _basket.remove(line.lineId);
+    } else {
+      _basket.setQuantity(line.lineId, quantity);
     }
-    _queryFocus.requestFocus();
+  }
+
+  /// A price typed on the basket line. Below cost needs a second tap.
+  Future<bool> _setPrice(BasketLine line, int cents) async {
+    if (cents == line.unitPriceCents) return true;
+    if (isBelowCost(priceCents: cents, costCents: line.costCents, gstFree: line.gstFree)) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Sell below cost?'),
+          content: Text('${formatCents(cents)} loses money on ${line.name}. '
+              'Cost is ${formatCents(line.costCents)} ex GST.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(
+              key: const Key('allow-below-cost'),
+              style: FilledButton.styleFrom(backgroundColor: lossColor),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Sell below cost'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return false;
+    }
+    _basket.setUnitPrice(line.lineId, cents);
+    return true;
   }
 
   Future<void> _pay() async {
@@ -332,6 +369,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
     if (!mounted) return;
     final svc = widget.services;
+    // Shops can choose to open the drawer as soon as Pay is tapped.
+    final openOnPay = await svc.settings.get(drawerOnPaySetting) == 'pay';
+    if (openOnPay) {
+      try {
+        await svc.hardware.drawer.open();
+      } catch (e) {
+        debugPrint('hardware: $e');
+      }
+    }
+    if (!mounted) return;
     final sale = await Navigator.of(context).push<CompletedSale>(
       MaterialPageRoute(
         fullscreenDialog: true,
@@ -348,7 +395,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             final receipt = svc.receipts.build(s);
             // A printer or drawer fault must never lose a saved sale.
             try {
-              if (s.payments.any((p) => p.inDrawer)) await svc.hardware.drawer.open();
+              if (!openOnPay && s.payments.any((p) => p.inDrawer)) await svc.hardware.drawer.open();
               await svc.hardware.printer.print(receipt);
             } catch (e) {
               debugPrint('hardware: $e');
@@ -415,12 +462,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Widget _scaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('QuickPOS'),
+        title: const Text('QuickPOS', key: Key('app-title'), style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 0.2)),
         actions: [
           if (widget.services.sync != null) SyncIndicator(services: widget.services, session: widget.session),
           IconButton(
             key: const Key('open-sales'),
-            tooltip: 'Sales and returns',
+            tooltip: 'Bills and returns',
             icon: const Icon(Icons.receipt_long_outlined),
             onPressed: () async {
               await Navigator.of(context).push(MaterialPageRoute(
@@ -435,6 +482,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             onPressed: () async {
               await Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => ProductsScreen(services: widget.services)));
+              _loadCategories();
               _search(_query.text);
               _queryFocus.requestFocus();
             },
@@ -477,6 +525,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
           onSubmitted: _handleCode,
           onTap: _add,
           showProfit: _showProfit,
+          categories: _categories,
+          category: _category,
+          onCategory: _pickCategory,
         );
         final basket = ListenableBuilder(
           listenable: _basket,
@@ -488,7 +539,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
             onRecall: _recall,
             parkedCount: _parkedCount,
             showProfit: _showProfit,
-            onTapLine: _editLine,
+            onQuantity: _setQuantity,
+            onPrice: _setPrice,
           ),
         );
         return wide
@@ -516,6 +568,9 @@ class _CataloguePane extends StatelessWidget {
     required this.onSubmitted,
     required this.onTap,
     required this.showProfit,
+    required this.categories,
+    required this.category,
+    required this.onCategory,
   });
 
   final TextEditingController query;
@@ -525,9 +580,14 @@ class _CataloguePane extends StatelessWidget {
   final ValueChanged<String> onSubmitted;
   final ValueChanged<Product> onTap;
   final bool showProfit;
+  final List<String> categories;
+  final String? category;
+  final ValueChanged<String?> onCategory;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final soft = BorderRadius.circular(28);
     return Padding(
       padding: const EdgeInsets.all(12),
       child: Column(children: [
@@ -537,23 +597,56 @@ class _CataloguePane extends StatelessWidget {
           focusNode: focus,
           autofocus: true,
           textInputAction: TextInputAction.search,
-          decoration: const InputDecoration(
-            prefixIcon: Icon(Icons.qr_code_scanner),
+          decoration: InputDecoration(
+            prefixIcon: Icon(Icons.qr_code_scanner, color: scheme.onSurfaceVariant.withValues(alpha: 0.7)),
             hintText: 'Scan a barcode or type a product name',
+            hintStyle: TextStyle(color: scheme.onSurfaceVariant.withValues(alpha: 0.55)),
+            filled: true,
+            fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            border: OutlineInputBorder(borderRadius: soft, borderSide: BorderSide.none),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: soft, borderSide: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5))),
+            focusedBorder: OutlineInputBorder(
+                borderRadius: soft, borderSide: BorderSide(color: scheme.primary.withValues(alpha: 0.6), width: 1.5)),
           ),
           onChanged: onChanged,
           onSubmitted: onSubmitted,
         ),
+        if (categories.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 40,
+            child: ListView(
+              key: const Key('category-chips'),
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (final c in [null, ...categories])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      key: Key('category-${c ?? 'all'}'),
+                      label: Text(c ?? 'All'),
+                      selected: category == c,
+                      showCheckmark: false,
+                      shape: const StadiumBorder(),
+                      onSelected: (_) => onCategory(c),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         Expanded(
           child: results.isEmpty
               ? const Center(child: Text('No matching products'))
               : GridView.builder(
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 220,
-                    mainAxisExtent: 112,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
+                    maxCrossAxisExtent: 230,
+                    mainAxisExtent: 124,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
                   ),
                   itemCount: results.length,
                   itemBuilder: (_, i) => _ProductTile(
@@ -568,6 +661,8 @@ class _CataloguePane extends StatelessWidget {
   }
 }
 
+/// A product on the sale screen: name large and bold, cost and margin
+/// bottom left, selling price bottom right.
 class _ProductTile extends StatelessWidget {
   const _ProductTile(
       {required this.product, required this.showProfit, required this.onTap});
@@ -578,37 +673,61 @@ class _ProductTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
     final p = product;
     final m = marginBasisPoints(
         priceCents: p.priceCents, costCents: p.costCents, gstFree: p.gstFree);
-    return Card.outlined(
-      margin: EdgeInsets.zero,
+    return Material(
+      color: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: Key('product-${p.id}'),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(p.name,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: t.titleSmall),
+                  style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700, height: 1.2)),
               const Spacer(),
-              Row(children: [
-                Text(formatCents(p.priceCents), style: t.titleMedium),
-                const SizedBox(width: 6),
-                if (showProfit)
-                  Expanded(
-                    child: Text(formatBasisPoints(m),
-                        textAlign: TextAlign.end,
-                        maxLines: 1,
-                        overflow: TextOverflow.fade,
-                        softWrap: false,
-                        style: t.labelMedium?.copyWith(
-                            color: (m ?? 0) < 0 ? lossColor : profitColor)),
+              Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Expanded(
+                  child: showProfit
+                      ? Column(
+                          key: Key('tile-cost-${p.id}'),
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text('Cost ${formatCents(p.costCents)}', style: t.labelSmall),
+                            ),
+                            Text(formatBasisPoints(m),
+                                maxLines: 1,
+                                style: t.labelMedium?.copyWith(
+                                    fontWeight: FontWeight.w700, color: (m ?? 0) < 0 ? lossColor : profitColor)),
+                          ],
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 112),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(formatCents(p.priceCents) + (p.soldByWeight ? '/kg' : ''),
+                        key: Key('tile-price-${p.id}'),
+                        style: t.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: scheme.primary)),
                   ),
+                ),
               ]),
             ],
           ),
@@ -622,7 +741,8 @@ class _BasketPane extends StatelessWidget {
   const _BasketPane(
       {required this.basket,
       required this.showProfit,
-      required this.onTapLine,
+      required this.onQuantity,
+      required this.onPrice,
       required this.onPay,
       required this.onMember,
       required this.onPark,
@@ -635,7 +755,8 @@ class _BasketPane extends StatelessWidget {
   final VoidCallback onRecall;
   final int parkedCount;
   final bool showProfit;
-  final ValueChanged<BasketLine> onTapLine;
+  final void Function(BasketLine line, int quantity) onQuantity;
+  final Future<bool> Function(BasketLine line, int cents) onPrice;
 
   @override
   Widget build(BuildContext context) {
@@ -683,9 +804,11 @@ class _BasketPane extends StatelessWidget {
                 itemCount: lines.length,
                 separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (_, i) => _LineTile(
+                  key: ValueKey(lines[i].lineId),
                   line: lines[i],
                   showProfit: showProfit,
-                  onTap: () => onTapLine(lines[i]),
+                  onQuantity: (q) => onQuantity(lines[i], q),
+                  onPrice: (c) => onPrice(lines[i], c),
                 ),
               ),
       ),
@@ -758,47 +881,160 @@ class _BasketPane extends StatelessWidget {
   }
 }
 
-class _LineTile extends StatelessWidget {
+/// One basket line. Quantity and price are edited right on the line:
+/// − and + under the name, and the unit price is a field you can type in.
+class _LineTile extends StatefulWidget {
   const _LineTile(
-      {required this.line, required this.showProfit, required this.onTap});
+      {super.key, required this.line, required this.showProfit, required this.onQuantity, required this.onPrice});
   final BasketLine line;
   final bool showProfit;
-  final VoidCallback onTap;
+  final ValueChanged<int> onQuantity;
+  final Future<bool> Function(int cents) onPrice;
+
+  @override
+  State<_LineTile> createState() => _LineTileState();
+}
+
+class _LineTileState extends State<_LineTile> {
+  late final _price = TextEditingController(text: _plain(widget.line.unitPriceCents));
+  final _priceFocus = FocusNode();
+
+  static String _plain(int c) => '${c ~/ 100}.${(c % 100).toString().padLeft(2, '0')}';
+
+  @override
+  void initState() {
+    super.initState();
+    _priceFocus.addListener(() {
+      if (!_priceFocus.hasFocus) _applyPrice();
+    });
+  }
+
+  @override
+  void didUpdateWidget(_LineTile old) {
+    super.didUpdateWidget(old);
+    if (!_priceFocus.hasFocus && old.line.unitPriceCents != widget.line.unitPriceCents) {
+      _price.text = _plain(widget.line.unitPriceCents);
+    }
+  }
+
+  @override
+  void dispose() {
+    _price.dispose();
+    _priceFocus.dispose();
+    super.dispose();
+  }
+
+  bool _applying = false;
+
+  Future<void> _applyPrice() async {
+    if (_applying) return;
+    final cents = parseDollars(_price.text);
+    if (cents == null || cents <= 0) {
+      _price.text = _plain(widget.line.unitPriceCents);
+      return;
+    }
+    _applying = true;
+    try {
+      final ok = await widget.onPrice(cents);
+      if (!ok && mounted) _price.text = _plain(widget.line.unitPriceCents);
+    } finally {
+      _applying = false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final l = line;
+    final scheme = Theme.of(context).colorScheme;
+    final l = widget.line;
     final m = l.marginBp;
+    final id = l.productId;
     final profitStyle = t.bodySmall?.copyWith(
         color: l.belowCost ? lossColor : profitColor,
         fontWeight: FontWeight.w600);
-    return ListTile(
-      key: Key('line-${l.productId}'),
-      onTap: onTap,
-      title: Text('${l.name}${l.ageRestricted ? '  18+' : ''}'),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(l.isWeighed
-              ? '${formatKg(l.weightGrams!)} @ ${formatCents(l.perKgCents ?? 0)}/kg'
-                  '${l.unitPriceCents != l.shelfPriceCents ? '  (was ${formatCents(l.shelfPriceCents)})' : ''}'
-              : '${l.quantity} × ${formatCents(l.unitPriceCents)}'
-                  '${l.unitPriceCents != l.shelfPriceCents ? '  (was ${formatCents(l.shelfPriceCents)})' : ''}'),
-          if (l.priceNote != null && !l.priceOverridden)
-            Text(l.priceNote!, key: Key('note-${l.productId}'), style: t.bodySmall?.copyWith(color: profitColor)),
-          if (l.dealNote != null)
-            Text('${l.dealNote}  -${formatCents(l.dealDiscountCents)}',
-                key: Key('deal-${l.productId}'), style: t.bodySmall?.copyWith(color: profitColor)),
-          if (showProfit)
-            Text(
-              'Cost ${formatCents(l.costCents)} · Sell ${formatCents(l.unitPriceCents)} · '
-              'Profit ${formatBasisPoints(m)}${l.belowCost ? ' · BELOW COST' : ''}',
-              style: profitStyle,
+    Widget round(IconData icon, Key key, VoidCallback onTap) => SizedBox(
+          width: 36,
+          height: 36,
+          child: IconButton.filledTonal(
+            key: key,
+            padding: EdgeInsets.zero,
+            iconSize: 18,
+            onPressed: onTap,
+            icon: Icon(icon),
+          ),
+        );
+    return Padding(
+      key: Key('line-$id'),
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+            child: Text('${l.name}${l.ageRestricted ? '  18+' : ''}',
+                style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          ),
+          const SizedBox(width: 8),
+          Text(formatCents(l.totalCents), key: Key('line-total-$id'), style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+        ]),
+        const SizedBox(height: 6),
+        Row(children: [
+          if (l.isWeighed)
+            Text('${formatKg(l.weightGrams!)} @ ${formatCents(l.perKgCents ?? 0)}/kg', style: t.bodyMedium)
+          else ...[
+            round(l.quantity > 1 ? Icons.remove : Icons.delete_outline, Key('qty-minus-$id'),
+                () => widget.onQuantity(l.quantity - 1)),
+            SizedBox(
+              width: 40,
+              child: Text('${l.quantity}',
+                  key: Key('qty-$id'), textAlign: TextAlign.center, style: t.titleMedium),
             ),
-        ],
-      ),
-      trailing: Text(formatCents(l.totalCents), style: t.titleMedium),
+            round(Icons.add, Key('qty-plus-$id'), () => widget.onQuantity(l.quantity + 1)),
+            const SizedBox(width: 12),
+            Text('×', style: t.bodyMedium),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 104,
+              child: TextField(
+                key: Key('price-$id'),
+                controller: _price,
+                focusNode: _priceFocus,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                textInputAction: TextInputAction.done,
+                style: t.bodyLarge,
+                decoration: InputDecoration(
+                  prefixText: '\$',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  filled: true,
+                  fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                ),
+                onTap: () => _price.selection = TextSelection(baseOffset: 0, extentOffset: _price.text.length),
+                onSubmitted: (_) => _applyPrice(),
+              ),
+            ),
+          ],
+          const Spacer(),
+          IconButton(
+            key: Key('remove-$id'),
+            tooltip: 'Remove',
+            icon: const Icon(Icons.close),
+            onPressed: () => widget.onQuantity(0),
+          ),
+        ]),
+        if (l.unitPriceCents != l.shelfPriceCents)
+          Text('Shelf price ${formatCents(l.shelfPriceCents)}', style: t.bodySmall),
+        if (l.priceNote != null && !l.priceOverridden)
+          Text(l.priceNote!, key: Key('note-$id'), style: t.bodySmall?.copyWith(color: profitColor)),
+        if (l.dealNote != null)
+          Text('${l.dealNote}  -${formatCents(l.dealDiscountCents)}',
+              key: Key('deal-$id'), style: t.bodySmall?.copyWith(color: profitColor)),
+        if (widget.showProfit)
+          Text(
+            'Cost ${formatCents(l.costCents)} · Sell ${formatCents(l.unitPriceCents)} · '
+            'Profit ${formatBasisPoints(m)}${l.belowCost ? ' · BELOW COST' : ''}',
+            style: profitStyle,
+          ),
+      ]),
     );
   }
 }

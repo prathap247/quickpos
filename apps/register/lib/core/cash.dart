@@ -32,5 +32,23 @@ List<int> quickTenders(int dueCents) {
   return out.toList()..sort();
 }
 
+/// The cash keypad, smallest first: dollars from $1 to $100, then cents.
+const dollarKeys = [100, 200, 500, 1000, 2000, 5000, 10000];
+const centKeys = [5, 10, 20, 50];
+
+/// The fewest notes and coins for [cents] of change: "1 × \$10, 2 × 20c".
+String changeBreakdown(int cents) {
+  var left = cents;
+  final parts = <String>[];
+  for (final d in allDenominations.reversed) {
+    final n = left ~/ d;
+    if (n > 0) {
+      parts.add('$n × ${denominationLabel(d)}');
+      left -= n * d;
+    }
+  }
+  return parts.join(', ');
+}
+
 /// "5c", "50c", "$2", "$100".
 String denominationLabel(int cents) => cents < 100 ? '${cents}c' : '\$${cents ~/ 100}';

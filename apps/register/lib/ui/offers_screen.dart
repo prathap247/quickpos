@@ -56,7 +56,8 @@ class _OffersScreenState extends State<OffersScreen> {
         endsAt: o.endsAt,
         active: false,
         buyQuantity: o.buyQuantity,
-        productIds: o.productIds));
+        productIds: o.productIds,
+        showOnReceipt: o.showOnReceipt));
     s.sync?.nudge();
     await _load();
   }
@@ -93,7 +94,8 @@ class _OffersScreenState extends State<OffersScreen> {
                       ? 'Any ${o.buyQuantity} of ${o.dealProducts.length} product${o.dealProducts.length == 1 ? '' : 's'}'
                       : p?.name ?? 'Product no longer sold'),
                   subtitle: Text([
-                    o.label,
+                    o.displayLabel,
+                    if (o.showOnReceipt) 'On receipt',
                     if (o.membersOnly) 'Members only',
                     live ? 'On now' : 'Starts ${_when(o.startsAt!)}',
                     o.endsAt == null ? 'No end date' : 'Ends ${_when(o.endsAt!)}',
@@ -130,7 +132,8 @@ enum OfferLength {
   today('Until close today'),
   days3('3 days'),
   week('7 days'),
-  open('No end date');
+  open('No end date'),
+  custom('Pick dates');
 
   const OfferLength(this.label);
   final String label;
@@ -141,7 +144,7 @@ enum OfferLength {
       today => midnight,
       days3 => midnight.add(const Duration(days: 2)),
       week => midnight.add(const Duration(days: 6)),
-      open => null,
+      open || custom => null,
     };
   }
 }
@@ -161,9 +164,31 @@ class _OfferDialogState extends State<OfferDialog> {
   late Product? _product = widget.product;
   late final _price = TextEditingController(
       text: widget.existing == null ? '' : (widget.existing!.priceCents / 100).toStringAsFixed(2));
-  late final _label = TextEditingController(text: widget.existing?.label ?? 'Near expiry');
+  late final _label = TextEditingController(text: widget.existing?.label ?? '');
   late bool _membersOnly = widget.existing?.membersOnly ?? false;
+  late bool _onReceipt = widget.existing?.showOnReceipt ?? false;
   OfferLength _length = OfferLength.today;
+  DateTimeRange? _range;
+
+  String _day(DateTime d) => '${d.day}/${d.month}/${d.year}';
+
+  Future<void> _pickDates() async {
+    final now = widget.services.clock();
+    final today = DateTime(now.year, now.month, now.day);
+    final r = await showDateRangePicker(
+      context: context,
+      firstDate: today,
+      lastDate: today.add(const Duration(days: 366)),
+      initialDateRange: _range ?? DateTimeRange(start: today, end: today.add(const Duration(days: 6))),
+      helpText: 'Offer runs from and to (both days included)',
+    );
+    if (r != null && mounted) {
+      setState(() {
+        _range = r;
+        _length = OfferLength.custom;
+      });
+    }
+  }
   final _search = TextEditingController();
   List<Product> _results = const [];
 
@@ -189,7 +214,7 @@ class _OfferDialogState extends State<OfferDialog> {
     final floor = p == null ? null : costFloorCents(p.costCents, gstFree: p.gstFree);
     final raised = price != null && floor != null && price < floor;
     final notCheaper = price != null && p != null && price >= p.priceCents;
-    final canSave = p != null && price != null && !notCheaper && _label.text.trim().isNotEmpty;
+    final canSave = p != null && price != null && !notCheaper && (_length != OfferLength.custom || _range != null);
     final t = Theme.of(context).textTheme;
     return AlertDialog(
       title: Text(widget.existing == null ? 'New offer' : 'Change offer'),
@@ -247,19 +272,24 @@ class _OfferDialogState extends State<OfferDialog> {
               TextField(
                 key: const Key('offer-label'),
                 controller: _label,
-                decoration: const InputDecoration(labelText: 'Shown on receipt', hintText: 'Near expiry, Member special'),
+                decoration: const InputDecoration(
+                    labelText: 'Offer name for staff (optional)', hintText: 'Near expiry, Member special'),
                 onChanged: (_) => setState(() {}),
+              ),
+              SwitchListTile(
+                key: const Key('offer-on-receipt'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Print the offer name on the receipt'),
+                subtitle: const Text('Off: customers only see the lower price.'),
+                value: _onReceipt,
+                onChanged: (v) => setState(() => _onReceipt = v),
               ),
               SwitchListTile(
                 key: const Key('offer-members'),
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Members only'),
                 value: _membersOnly,
-                onChanged: (v) => setState(() {
-                  _membersOnly = v;
-                  if (v && _label.text == 'Near expiry') _label.text = 'Member special';
-                  if (!v && _label.text == 'Member special') _label.text = 'Near expiry';
-                }),
+                onChanged: (v) => setState(() => _membersOnly = v),
               ),
               const SizedBox(height: 4),
               Wrap(spacing: 8, runSpacing: 8, children: [
@@ -268,9 +298,15 @@ class _OfferDialogState extends State<OfferDialog> {
                     key: Key('offer-length-${l.name}'),
                     label: Text(l.label),
                     selected: _length == l,
-                    onSelected: (_) => setState(() => _length = l),
+                    onSelected: (_) => l == OfferLength.custom ? _pickDates() : setState(() => _length = l),
                   ),
               ]),
+              if (_length == OfferLength.custom && _range != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text('Runs ${_day(_range!.start)} to ${_day(_range!.end)}, all day.',
+                      key: const Key('offer-range'), style: t.bodyMedium),
+                ),
             ],
           ]),
         ),
@@ -291,8 +327,11 @@ class _OfferDialogState extends State<OfferDialog> {
                         priceCents: raised ? floor : price,
                         label: _label.text.trim(),
                         membersOnly: _membersOnly,
-                        startsAt: widget.existing?.startsAt ?? now,
-                        endsAt: _length.endFrom(now),
+                        showOnReceipt: _onReceipt,
+                        startsAt: _length == OfferLength.custom ? _range!.start : widget.existing?.startsAt ?? now,
+                        endsAt: _length == OfferLength.custom
+                            ? DateTime(_range!.end.year, _range!.end.month, _range!.end.day + 1)
+                            : _length.endFrom(now),
                       ));
                 },
           child: const Text('Save offer'),

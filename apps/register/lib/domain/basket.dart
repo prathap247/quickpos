@@ -20,6 +20,7 @@ class BasketLine {
     this.quantity = 1,
     int? autoPriceCents,
     this.priceNote,
+    this.notePrivate = false,
     this.product,
     this.ageRestricted = false,
     this.weightGrams,
@@ -39,6 +40,7 @@ class BasketLine {
         gstFree: p.gstFree,
         unitPriceCents: price?.priceCents ?? p.priceCents,
         priceNote: price?.note,
+        notePrivate: price?.private ?? false,
         product: p,
         ageRestricted: p.ageRestricted,
         stockProductId: p.stockProductId,
@@ -61,6 +63,7 @@ class BasketLine {
       gstFree: p.gstFree,
       unitPriceCents: price,
       priceNote: price < shelf ? choice.note : null,
+      notePrivate: choice.private,
       product: p,
       ageRestricted: p.ageRestricted,
       weightGrams: grams,
@@ -80,6 +83,7 @@ class BasketLine {
         'unitPriceCents': unitPriceCents,
         'autoPriceCents': autoPriceCents,
         'priceNote': priceNote,
+        if (notePrivate) 'notePrivate': true,
         'quantity': quantity,
         'ageRestricted': ageRestricted,
         if (weightGrams != null) 'weightGrams': weightGrams,
@@ -99,6 +103,7 @@ class BasketLine {
         unitPriceCents: j['unitPriceCents'] as int,
         autoPriceCents: j['autoPriceCents'] as int?,
         priceNote: j['priceNote'] as String?,
+        notePrivate: j['notePrivate'] as bool? ?? false,
         quantity: j['quantity'] as int,
         ageRestricted: j['ageRestricted'] as bool? ?? false,
         weightGrams: j['weightGrams'] as int?,
@@ -122,6 +127,9 @@ class BasketLine {
 
   /// Why the price differs from the shelf: "Member price", an offer label.
   String? priceNote;
+
+  /// [priceNote] is a staff-only offer name: keep it off the receipt.
+  bool notePrivate;
 
   /// The product, to re-price when a member is added. Null after recall.
   final Product? product;
@@ -201,7 +209,8 @@ class Basket extends ChangeNotifier {
 
   bool get needsAgeCheck => !ageVerified && _lines.any((l) => l.ageRestricted);
 
-  PriceChoice _priceOf(Product p) => pricer.priceFor(p, member: _member != null, at: _clock());
+  PriceChoice _priceOf(Product p) =>
+      pricer.priceFor(p, member: _member != null, memberDiscountBp: _member?.discountBp ?? 0, at: _clock());
 
   /// Adds or removes the member and re-prices lines not changed by hand.
   void setMember(Member? m) {
@@ -226,6 +235,7 @@ class Basket extends ChangeNotifier {
         l.autoPriceCents = c.priceCents;
         l.priceNote = c.note;
       }
+      l.notePrivate = c.private;
     }
     _changed();
   }

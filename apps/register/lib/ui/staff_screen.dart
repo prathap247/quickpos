@@ -121,7 +121,7 @@ class _StaffDialogState extends State<_StaffDialog> {
     String? pinError;
     if (pin.isNotEmpty || isNew) {
       if (!Staff.validPin(pin)) {
-        pinError = 'Use 4 to 6 digits';
+        pinError = 'Use exactly 4 digits';
       } else if (await widget.repo.pinTaken(pin, exceptId: widget.existing?.id)) {
         pinError = 'Someone else uses this PIN';
       }
@@ -166,9 +166,9 @@ class _StaffDialogState extends State<_StaffDialog> {
             controller: _pin,
             obscureText: true,
             keyboardType: TextInputType.number,
-            maxLength: 6,
+            maxLength: 4,
             decoration: InputDecoration(
-              labelText: isNew ? 'PIN (4 to 6 digits)' : 'New PIN (leave blank to keep)',
+              labelText: isNew ? 'PIN (4 digits)' : 'New PIN (leave blank to keep)',
               errorText: _pinError,
             ),
           ),

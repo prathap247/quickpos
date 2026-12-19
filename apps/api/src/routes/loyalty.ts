@@ -15,6 +15,8 @@ export const MemberInput = z.object({
   email: z.string().trim().max(200).nullish(),
   cardCode: z.string().trim().max(64).nullish(),
   active: z.boolean().default(true),
+  /** Member discount off the shelf price, basis points (1000 = 10%), at most 50%. */
+  discountBp: int.min(0).max(5000).default(0),
 });
 export type MemberInput = z.infer<typeof MemberInput>;
 
@@ -22,7 +24,10 @@ export const OfferInput = z.object({
   id,
   productId: id,
   priceCents: int.min(0).max(100_000_000),
-  label: z.string().trim().min(1).max(60),
+  /** A name for staff; may be empty. */
+  label: z.string().trim().max(60).default(''),
+  /** Print the label on the customer's receipt. */
+  showOnReceipt: z.boolean().default(false),
   membersOnly: z.boolean().default(false),
   startsAt: when.nullish(),
   endsAt: when.nullish(),
@@ -67,11 +72,12 @@ export async function saveMember(client: pg.PoolClient, store: string, m: Member
     if (taken.rowCount) return `member card ${card} is already used`;
   }
   await client.query(
-    `INSERT INTO members (id, store_id, name, phone, phone_digits, email, card_code, active, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8, clock_timestamp())
+    `INSERT INTO members (id, store_id, name, phone, phone_digits, email, card_code, active, discount_bp, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, clock_timestamp())
      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, phone = EXCLUDED.phone, phone_digits = EXCLUDED.phone_digits,
-       email = EXCLUDED.email, card_code = EXCLUDED.card_code, active = EXCLUDED.active, updated_at = clock_timestamp()`,
-    [m.id, store, m.name, blank(m.phone), digits(m.phone), blank(m.email), card, m.active],
+       email = EXCLUDED.email, card_code = EXCLUDED.card_code, active = EXCLUDED.active,
+       discount_bp = EXCLUDED.discount_bp, updated_at = clock_timestamp()`,
+    [m.id, store, m.name, blank(m.phone), digits(m.phone), blank(m.email), card, m.active, m.discountBp],
   );
   return null;
 }
@@ -94,14 +100,14 @@ export async function saveOffer(client: pg.PoolClient, store: string, o: OfferIn
   const floor = o.buyQuantity * Math.min(...p.rows.map((r) => costFloorCents(Number(r.cost_cents), r.gst_free)));
   await client.query(
     `INSERT INTO offers (id, store_id, product_id, price_cents, label, members_only, starts_at, ends_at, active,
-                         buy_quantity, product_ids, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, clock_timestamp())
+                         buy_quantity, product_ids, show_on_receipt, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, clock_timestamp())
      ON CONFLICT (id) DO UPDATE SET product_id = EXCLUDED.product_id, price_cents = EXCLUDED.price_cents,
        label = EXCLUDED.label, members_only = EXCLUDED.members_only, starts_at = EXCLUDED.starts_at,
        ends_at = EXCLUDED.ends_at, active = EXCLUDED.active, buy_quantity = EXCLUDED.buy_quantity,
-       product_ids = EXCLUDED.product_ids, updated_at = clock_timestamp()`,
+       product_ids = EXCLUDED.product_ids, show_on_receipt = EXCLUDED.show_on_receipt, updated_at = clock_timestamp()`,
     [o.id, store, o.productId, Math.max(o.priceCents, floor), o.label, o.membersOnly, o.startsAt ?? null,
-     o.endsAt ?? null, o.active, o.buyQuantity, o.buyQuantity > 1 ? ids : []],
+     o.endsAt ?? null, o.active, o.buyQuantity, o.buyQuantity > 1 ? ids : [], o.showOnReceipt],
   );
   return null;
 }
@@ -155,7 +161,7 @@ export const loyaltyRoutes =
       const q = PullQuery.safeParse(req.query);
       if (!q.success) return reply.code(400).send({ error: z.prettifyError(q.error) });
       const { rows } = await pool.query(
-        `SELECT id, name, phone, email, card_code, active, updated_at, ${ts('updated_at')} AS cursor FROM members
+        `SELECT id, name, phone, email, card_code, active, discount_bp, updated_at, ${ts('updated_at')} AS cursor FROM members
          WHERE store_id = $1 AND ($2::timestamptz IS NULL OR updated_at > $2) ORDER BY updated_at, id LIMIT $3`,
         [storeId(req, reply), q.data.since ?? null, q.data.limit],
       );
@@ -167,8 +173,7 @@ export const loyaltyRoutes =
           email: r.email,
           cardCode: r.card_code,
           active: r.active,
-          buyQuantity: r.buy_quantity,
-          productIds: r.product_ids,
+          discountBp: r.discount_bp,
           updatedAt: r.updated_at.toISOString(),
         })),
         cursor: rows.at(-1)?.cursor ?? q.data.since ?? null,
@@ -199,6 +204,7 @@ export const loyaltyRoutes =
           priceCents: Number(r.price_cents),
           label: r.label,
           membersOnly: r.members_only,
+          showOnReceipt: r.show_on_receipt,
           startsAt: r.starts_at?.toISOString() ?? null,
           endsAt: r.ends_at?.toISOString() ?? null,
           active: r.active,

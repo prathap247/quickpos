@@ -344,14 +344,16 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ ...beer, ageRestricted: undefined }] } });
     assert.equal((await pool.query(`SELECT age_restricted FROM products WHERE id = 'p-beer'`)).rows[0].age_restricted, true, 'kept when a till leaves it out');
 
-    r = await app.inject({ method: 'PUT', url: '/v1/members', headers: h, payload: { members: [{ id: 'm-1', name: 'Priya', phone: '0412 345 678', cardCode: 'M1' }] } });
+    r = await app.inject({ method: 'PUT', url: '/v1/members', headers: h, payload: { members: [{ id: 'm-1', name: 'Priya', phone: '0412 345 678', cardCode: 'M1', discountBp: 500 }] } });
     assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ method: 'PUT', url: '/v1/members', headers: h, payload: { members: [{ id: 'm-9', name: 'Greedy', discountBp: 9000 }] } });
+    assert.equal(r.statusCode, 400, 'member discount is at most 50%');
     r = await app.inject({ method: 'PUT', url: '/v1/members', headers: h, payload: { members: [{ id: 'm-2', name: 'Copy', cardCode: 'M1' }] } });
     assert.equal(r.statusCode, 400, 'a member card is used once');
     r = await app.inject({ method: 'PUT', url: '/v1/members', headers: other, payload: { members: [{ id: 'm-1', name: 'Hijack' }] } });
     assert.equal(r.statusCode, 400, 'another store cannot overwrite a member');
     r = await app.inject({ url: '/v1/members', headers: h });
-    assert.deepEqual(r.json().members.map((m: { name: string }) => m.name), ['Priya']);
+    assert.deepEqual(r.json().members.map((m: { name: string; discountBp: number }) => [m.name, m.discountBp]), [['Priya', 500]]);
     const cursor = r.json().cursor;
     r = await app.inject({ url: `/v1/members?since=${encodeURIComponent(cursor)}`, headers: h });
     assert.equal(r.json().members.length, 0);
@@ -362,12 +364,16 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(r.statusCode, 200, r.body);
     r = await app.inject({ url: '/v1/offers', headers: h });
     assert.equal(r.json().offers[0].priceCents, 260);
+    assert.equal(r.json().offers[0].showOnReceipt, false, 'offer names stay off receipts unless asked');
+    r = await app.inject({ method: 'PUT', url: '/v1/offers', headers: h, payload: { offers: [{ id: 'o-2', productId: 'p-beer', priceCents: 2200, label: '', showOnReceipt: true }] } });
+    assert.equal(r.statusCode, 200, 'an offer name is optional: ' + r.body);
+    assert.deepEqual((await pool.query(`SELECT label, show_on_receipt FROM offers WHERE id = 'o-2'`)).rows[0], { label: '', show_on_receipt: true });
     r = await app.inject({ method: 'PUT', url: '/v1/offers', headers: other, payload: { offers: [{ id: 'o-x', productId: 'p-milk', priceCents: 100, label: 'x' }] } });
     assert.equal(r.statusCode, 400, 'offer on another store\'s product refused');
 
     const sale = {
       id: '0193c0de-0000-7000-8000-0000000000m1', registerId: 'reg-1', status: 'completed', createdAt: '2026-12-19T11:00:00+11:00',
-      memberId: 'm-1', ageVerified: true,
+      memberId: 'm-1', ageVerified: true, number: 42,
       lines: [
         { id: 'lm1', productId: 'p-milk', name: 'Milk 2L', quantity: 1, unitPriceCents: 260, shelfPriceCents: 350, costCents: 260, gstFree: true, priceNote: 'Near expiry' },
         { id: 'lm2', productId: 'p-beer', name: 'Lager 6pk', quantity: 1, unitPriceCents: 2499, shelfPriceCents: 2499, costCents: 1700, gstFree: false },
@@ -376,8 +382,8 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     };
     r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale] } });
     assert.equal(r.statusCode, 200, r.body);
-    const saved = (await pool.query(`SELECT member_id, age_verified FROM sales WHERE id = $1`, [sale.id])).rows[0];
-    assert.deepEqual(saved, { member_id: 'm-1', age_verified: true });
+    const saved = (await pool.query(`SELECT member_id, age_verified, bill_number FROM sales WHERE id = $1`, [sale.id])).rows[0];
+    assert.deepEqual(saved, { member_id: 'm-1', age_verified: true, bill_number: 42 });
     assert.equal((await pool.query(`SELECT price_note FROM sale_lines WHERE id = 'lm1'`)).rows[0].price_note, 'Near expiry');
 
     const settlement = {
@@ -433,8 +439,14 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     r = await post('/owner/offers', { product: 'Nothing like this', price: '1.00', label: 'x' });
     assert.match(r.body, /No product with that name/);
 
-    r = await post('/owner/members', { name: 'Tom', phone: '0400 111 222', cardCode: 'M2' });
+    r = await post('/owner/members', { name: 'Tom', phone: '0400 111 222', cardCode: 'M2', discount: '7.5' });
     assert.equal(r.statusCode, 303);
+    assert.equal((await pool.query(`SELECT discount_bp FROM members WHERE name = 'Tom'`)).rows[0].discount_bp, 750);
+    r = await post('/owner/members', { name: 'Too much', discount: '60' });
+    assert.match(r.body, /0 to 50/);
+    r = await post('/owner/members/m-1/discount', { discount: '10' });
+    assert.match(decodeURIComponent(String(r.headers.location)), /Priya now gets 10% off/);
+    assert.equal((await pool.query(`SELECT discount_bp FROM members WHERE id = 'm-1'`)).rows[0].discount_bp, 1000);
     r = await post('/owner/members', { name: 'Tom again', phone: '0400111222' });
     assert.match(r.body, /already has this phone/);
     r = await app.inject({ url: '/owner/members?q=0412', headers: { cookie } });
@@ -456,6 +468,8 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
 
     r = await app.inject({ url: '/owner?date=2026-12-19', headers: { cookie } });
     assert.match(r.body, /End of day/);
+    assert.match(r.body, /<th>Bill<\/th>/);
+    assert.match(r.body, /<b>000042<\/b>/, 'the bill number printed on the receipt');
     assert.match(r.body, /-\$0\.50/);
 
     // Supplier and a suggested order from what is running low (store default 12).
@@ -643,6 +657,8 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.doesNotMatch(r.body, /Milk 2L crate/, 'packs have no stock of their own');
     assert.match(r.body, /Bread<\/a>.*?tag refund/s, 'bread is out');
     assert.match(r.body, /12 days/, '12 milk at 1 a day');
+    assert.match(r.body, /<b>12<\/b><span>Total units on hand/);
+    assert.match(r.body, /All-time sales/);
 
     // Receive with a new cost; adjust; count.
     r = await post('/owner/stock/item', { id: 'x-milk', action: 'receive', quantity: '10', cost: '3.20', note: 'Inv 55' }, { origin: 'https://evil.example' });

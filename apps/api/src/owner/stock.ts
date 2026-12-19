@@ -139,7 +139,7 @@ export const stockRoutes =
       if (!o) return;
       const query = req.query as Form;
       const f = filtersOf(query);
-      const [levels, cats, sups, store, moves, log] = await Promise.all([
+      const [levels, cats, sups, store, moves, log, allTime] = await Promise.all([
         loadLevels(pool, o, f),
         pool.query<{ c: string }>(`SELECT DISTINCT category AS c FROM products WHERE store_id = $1 AND category IS NOT NULL AND category <> '' ORDER BY 1 LIMIT 300`, [o.storeId]),
         pool.query<{ id: string; name: string }>(`SELECT id, name FROM suppliers WHERE store_id = $1 ORDER BY name`, [o.storeId]),
@@ -160,9 +160,20 @@ export const stockRoutes =
              FROM alert_log WHERE store_id = $1 ORDER BY sent_at DESC LIMIT 5`,
           [o.storeId, o.tz],
         ),
+        // Everything ever sold (refunds take it back off).
+        pool.query<{ total: string | null; bills: string; units: string | null }>(
+          `SELECT (SELECT sum(total_cents) FROM sales WHERE store_id = $1 AND status IN ('completed', 'refund')) AS total,
+                  (SELECT count(*) FROM sales WHERE store_id = $1 AND status = 'completed') AS bills,
+                  (SELECT sum(-m.quantity) FROM stock_movements m JOIN products p ON p.id = m.product_id
+                    WHERE m.store_id = $1 AND m.reason IN ('sale', 'refund') AND NOT p.sold_by_weight) AS units`,
+          [o.storeId],
+        ),
       ]);
       const s = store.rows[0]!;
       const value = levels.reduce((a, r) => a + r.valueCents, 0);
+      const unitsOnHand = levels.reduce((a, r) => a + (r.kg ? 0 : Math.max(r.onHand, 0)), 0);
+      const kgOnHand = levels.reduce((a, r) => a + (r.kg ? Math.max(r.onHand, 0) : 0), 0);
+      const sold = allTime.rows[0]!;
       const low = levels.filter((r) => r.state === 'low').length;
       const out = levels.filter((r) => r.state === 'out').length;
       const shown = sortLevels(f.show === 'low' || f.show === 'out' ? levels.filter((r) => r.state === f.show) : levels, f.sort);
@@ -200,7 +211,9 @@ export const stockRoutes =
       const body = `
         ${m ? notice(m[0], m[1]) : ''}${query.saved === '1' ? notice('Saved.') : ''}
         <div class="tiles">
+          <div class="tile"><b>${unitsOnHand.toLocaleString('en-AU')}</b><span>Total units on hand${kgOnHand ? ` + ${esc(qtyText(kgOnHand, true))}` : ''}</span></div>
           <div class="tile"><b>${money(value)}</b><span>Stock value at cost</span></div>
+          <div class="tile"><b>${money(sold.total ?? 0)}</b><span>All-time sales · ${Number(sold.bills).toLocaleString('en-AU')} bills, ${Number(sold.units ?? 0).toLocaleString('en-AU')} units</span></div>
           ${tileLink('low', String(low), 'Running low', low ? 'warn' : '')}
           ${tileLink('out', String(out), 'Out of stock', out ? 'bad' : '')}
           ${tileLink('all', String(levels.length), filtered ? 'Products matching' : f.show === 'archived' ? 'Archived' : 'Products')}

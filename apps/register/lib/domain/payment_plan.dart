@@ -46,6 +46,24 @@ class PaymentPlan {
     if (due.dueCents == 0 && remainingCents != 0) roundingCents += due.roundingCents;
   }
 
+  /// Cash rounded down by hand to a multiple of [stepCents] (10c, 50c or
+  /// $1) when the drawer has no small change. Always in the customer's
+  /// favour, at most 95c, and kept with the 5c rounding so reports add up.
+  /// Returns the cents taken off, or 0 when nothing changes.
+  int roundOff(int stepCents) {
+    if (!const [10, 50, 100].contains(stepCents)) throw ArgumentError.value(stepCents, 'stepCents');
+    final due = cashDue.dueCents;
+    final target = due - due % stepCents;
+    if (target <= 0 || target == due) return 0;
+    final off = due - target;
+    roundingCents += target - remainingCents;
+    manualRoundOffCents += off;
+    return off;
+  }
+
+  /// What [roundOff] took off so far.
+  int manualRoundOffCents = 0;
+
   /// Card, bank transfer or delivery platform, for at most what is left.
   SalePayment add(SalePayment p) {
     if (p.tender == Tender.cash) throw ArgumentError('use addCash');

@@ -1,10 +1,13 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../domain/staff.dart';
+
 /// Checks a PIN. Returns null when accepted, or a message to show.
 typedef PinCheck = Future<String?> Function(String pin);
 
-/// Who is at the till: enter a 4 to 6 digit PIN on the pad or keyboard.
+/// Who is at the till: enter a 4 digit PIN on the pad or keyboard. The
+/// fourth digit signs in straight away.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, required this.storeName, required this.onPin, this.notice});
   final String storeName;
@@ -30,17 +33,18 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _digit(String d) {
-    if (_busy || _pin.length >= 6) return;
+    if (_busy || _pin.length >= pinLength) return;
     setState(() {
       _pin += d;
       _error = null;
     });
+    if (_pin.length == pinLength) _submit();
   }
 
   void _back() => setState(() => _pin = _pin.isEmpty ? '' : _pin.substring(0, _pin.length - 1));
 
   Future<void> _submit() async {
-    if (_busy || _pin.length < 4) return;
+    if (_busy || _pin.length < pinLength) return;
     setState(() => _busy = true);
     final error = await widget.onPin(_pin);
     if (!mounted) return;
@@ -102,15 +106,15 @@ class _LoginScreenState extends State<LoginScreen> {
                   key: const Key('pin-dots'),
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (var i = 0; i < 6; i++)
+                    for (var i = 0; i < pinLength; i++)
                       Container(
                         margin: const EdgeInsets.symmetric(horizontal: 6),
-                        width: 16,
-                        height: 16,
+                        width: 18,
+                        height: 18,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: i < _pin.length ? scheme.primary : null,
-                          border: Border.all(color: i < 4 || i < _pin.length ? scheme.outline : scheme.outlineVariant),
+                          border: Border.all(color: scheme.outline, width: 1.5),
                         ),
                       ),
                   ],
@@ -135,7 +139,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 Row(mainAxisSize: MainAxisSize.min, children: [
                   key('', _back, k: const Key('pin-back'), icon: Icons.backspace_outlined),
                   key('0', () => _digit('0'), k: const Key('pin-0')),
-                  key('', _pin.length >= 4 && !_busy ? _submit : null,
+                  key('', _pin.length >= pinLength && !_busy ? _submit : null,
                       k: const Key('pin-enter'), icon: Icons.arrow_forward, primary: true),
                 ]),
                 if (widget.notice != null) ...[

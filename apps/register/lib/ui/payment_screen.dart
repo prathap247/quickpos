@@ -222,77 +222,204 @@ class _PaymentScreenState extends State<PaymentScreen> {
     });
   }
 
+  /// Cash: tap what the customer hands over, smallest first ($1 up to
+  /// $100, then the cents). Change shows as it adds up, with the notes and
+  /// coins to give back.
   Widget _cashView(BuildContext context, bool wide) {
     final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
     final due = _plan.cashDue;
     final change = due.changeFor(_tendered);
-    final summary = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (due.roundingCents != 0) _figure(context, 'Cash rounding', formatCents(due.roundingCents)),
-        _figure(context, 'Cash due', formatCents(due.dueCents), style: t.headlineMedium, key: const Key('cash-due')),
-        _figure(context, 'Tendered', formatCents(_tendered), style: t.headlineSmall, key: const Key('tendered')),
-        if (change != null && _tendered > 0)
-          _figure(context, 'Change', formatCents(change),
-              style: t.displaySmall?.copyWith(color: Theme.of(context).colorScheme.primary), key: const Key('change')),
-        const SizedBox(height: 8),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          FilledButton.tonal(
-            key: const Key('exact-cash'),
-            onPressed: _busy ? null : () => _cash(due.dueCents),
-            child: Text('Exact cash ${formatCents(due.dueCents)}'),
-          ),
-          for (final q in quickTenders(due.dueCents).take(wide ? 3 : 2))
-            OutlinedButton(
-              key: Key('quick-$q'),
-              onPressed: _busy ? null : () => _cash(q),
-              child: Text(formatCents(q)),
+    final enough = change != null && _tendered > 0;
+    final partial = _tendered > 0 && change == null;
+    const green = Color(0xFF1F5A2E);
+
+    final summary = Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (due.roundingCents != 0 || _plan.manualRoundOffCents != 0)
+          _figure(context, _plan.manualRoundOffCents != 0 ? 'Rounded off' : 'Cash rounding',
+              formatCents(due.roundingCents - _plan.manualRoundOffCents), style: t.titleMedium, key: const Key('rounding')),
+        _figure(context, 'To pay in cash', formatCents(due.dueCents),
+            style: t.headlineMedium?.copyWith(fontWeight: FontWeight.w700), key: const Key('cash-due')),
+        const Divider(),
+        _figure(context, 'Tendered', formatCents(_tendered),
+            style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700), key: const Key('tendered')),
+        if (partial)
+          _figure(context, 'Still to pay', formatCents(due.dueCents - _tendered),
+              style: t.headlineSmall?.copyWith(color: const Color(0xFF8A3F00), fontWeight: FontWeight.w700),
+              key: const Key('still-to-pay')),
+        if (enough) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE9F5EC),
+              border: Border.all(color: const Color(0xFF9BC9A6)),
+              borderRadius: BorderRadius.circular(12),
             ),
-        ]),
-      ],
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Change to give', style: t.titleSmall?.copyWith(color: green)),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(formatCents(change),
+                    key: const Key('change'),
+                    style: t.displaySmall?.copyWith(color: green, fontWeight: FontWeight.w800)),
+              ),
+              Text(change == 0 ? 'Exact, no change' : 'Give: ${changeBreakdown(change)}',
+                  key: const Key('change-hint'), style: t.bodySmall?.copyWith(color: green)),
+            ]),
+          ),
+        ],
+        const SizedBox(height: 12),
+        FilledButton(
+          key: const Key('complete-sale'),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 60),
+            backgroundColor: enough ? const Color(0xFF1F7A3A) : null,
+          ),
+          onPressed: _tendered == 0 || _busy ? null : () => _cash(_tendered),
+          child: FittedBox(
+            child: Text(_busy
+                ? 'Saving…'
+                : partial
+                    ? 'Take ${formatCents(_tendered)} cash'
+                    : 'Complete sale and open drawer',
+                style: const TextStyle(fontSize: 18)),
+          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('split-card'),
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+          onPressed: _busy || enough ? null : _payRestByCard,
+          icon: const Icon(Icons.call_split),
+          label: Text(partial ? 'Take ${formatCents(_tendered)} cash, rest by card' : 'Split: part cash, rest by card'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          key: const Key('round-off'),
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+          onPressed: _busy || due.dueCents < 100 ? null : _roundOff,
+          icon: const Icon(Icons.price_change_outlined),
+          label: const Text('No small change? Round off'),
+        ),
+      ]),
     );
 
-    final partial = _tendered > 0 && change == null;
-    final keypad = Column(children: [
-      Expanded(child: _denominationGrid(noteDenominations.reversed.toList(), notes: true)),
+    Widget section(String label) => Padding(
+          padding: const EdgeInsets.only(bottom: 6, top: 4),
+          child: Text(label, style: t.labelLarge?.copyWith(letterSpacing: 1.2, color: scheme.onSurfaceVariant)),
+        );
+    final keypad = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      section('DOLLARS'),
+      Expanded(flex: 2, child: _denominationGrid(dollarKeys, cols: wide ? 4 : 4, round: false)),
       const SizedBox(height: 8),
-      Expanded(child: _denominationGrid(coinDenominations.reversed.toList(), notes: false)),
-      const SizedBox(height: 8),
+      section('CENTS'),
+      Expanded(child: _denominationGrid(centKeys, cols: 4, round: true)),
+      const SizedBox(height: 10),
       Row(children: [
         Expanded(
-          child: OutlinedButton.icon(
-            key: const Key('undo-tender'),
-            onPressed: _taps.isEmpty || _busy ? null : () => setState(_taps.removeLast),
-            icon: const Icon(Icons.undo),
-            label: const Text('Undo'),
-            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+          flex: 2,
+          child: FilledButton(
+            key: const Key('exact-cash'),
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 52)),
+            onPressed: _busy ? null : () => _cash(due.dueCents),
+            child: FittedBox(child: Text('Exact cash ${formatCents(due.dueCents)}')),
           ),
         ),
         const SizedBox(width: 8),
         Expanded(
-          flex: 2,
-          child: FilledButton(
-            key: const Key('complete-sale'),
-            onPressed: _tendered == 0 || _busy ? null : () => _cash(_tendered),
-            child: FittedBox(
-              child: Text(_busy
-                  ? 'Saving…'
-                  : partial
-                      ? 'Take ${formatCents(_tendered)} cash'
-                      : 'Complete sale'),
-            ),
+          child: OutlinedButton(
+            key: const Key('undo-tender'),
+            onPressed: _taps.isEmpty || _busy ? null : () => setState(_taps.removeLast),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+            child: const Text('Undo'),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: OutlinedButton(
+            key: const Key('clear-tender'),
+            onPressed: _taps.isEmpty || _busy ? null : () => setState(_taps.clear),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+            child: const Text('Clear'),
           ),
         ),
       ]),
+      if (wide) ...[
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final q in quickTenders(due.dueCents).take(3))
+            ActionChip(
+              key: Key('quick-$q'),
+              label: Text('Customer gives ${formatCents(q)}'),
+              onPressed: _busy ? null : () => _cash(q),
+            ),
+        ]),
+      ],
     ]);
 
     return wide
         ? Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            SizedBox(width: 340, child: SingleChildScrollView(child: summary)),
-            const SizedBox(width: 24),
             Expanded(child: keypad),
+            const SizedBox(width: 20),
+            SizedBox(width: 380, child: SingleChildScrollView(child: summary)),
           ])
-        : Column(children: [summary, const SizedBox(height: 12), Expanded(child: keypad)]);
+        : SingleChildScrollView(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              SizedBox(height: 330, child: keypad),
+              const SizedBox(height: 12),
+              summary,
+            ]),
+          );
+  }
+
+  /// Split payment: any cash tapped so far is taken, the rest goes to card.
+  Future<void> _payRestByCard() async {
+    if (_busy) return;
+    final tendered = _tendered;
+    if (tendered > 0 && tendered < _plan.cashDue.dueCents) {
+      _plan.addCash(widget.newId(), tendered);
+      _taps.clear();
+    }
+    setState(() {
+      _method = Tender.card;
+      _resetFields();
+    });
+  }
+
+  /// No 5c or 10c coins for change: round the cash due down by hand.
+  Future<void> _roundOff() async {
+    final due = _plan.cashDue.dueCents;
+    final step = await showDialog<int>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: const Text('Round off the cash due'),
+        children: [
+          for (final step in const [10, 50, 100])
+            if (due % step != 0 && due - due % step > 0)
+              SimpleDialogOption(
+                key: Key('round-$step'),
+                onPressed: () => Navigator.pop(c, step),
+                child: Text('${formatCents(due - due % step)}  (down to the nearest ${step == 100 ? r'$1' : '${step}c'}, '
+                    '${formatCents(due % step)} off)'),
+              ),
+          if ([10, 50, 100].every((step) => due % step == 0))
+            const Padding(padding: EdgeInsets.all(16), child: Text('Already a round amount.')),
+        ],
+      ),
+    );
+    if (step == null || !mounted) return;
+    setState(() {
+      _plan.roundOff(step);
+      _taps.clear();
+    });
   }
 
   Widget _amountField() => TextField(
@@ -364,7 +491,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
         TextField(
           key: const Key('pay-reference'),
           controller: _reference,
-          decoration: InputDecoration(labelText: '${platform.label} order number'),
+          decoration: InputDecoration(labelText: '${platform.label} order number (optional)'),
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 8),
@@ -372,42 +499,51 @@ class _PaymentScreenState extends State<PaymentScreen> {
         const SizedBox(height: 12),
         FilledButton(
           key: const Key('delivery-confirm'),
-          onPressed: _busy || _reference.text.trim().isEmpty ? null : () => _other(platform),
-          child: Text('Close as ${platform.label} order ${formatCents(_plan.remainingCents)}'),
+          onPressed: _busy ? null : () => _other(platform),
+          child: Text('Confirm ${platform.label} order ${formatCents(_plan.remainingCents)}'),
         ),
       ]);
 
-  Widget _denominationGrid(List<int> values, {required bool notes}) {
+  Widget _denominationGrid(List<int> values, {required int cols, required bool round}) {
     final scheme = Theme.of(context).colorScheme;
     return LayoutBuilder(builder: (context, c) {
-      final cols = notes ? 5 : 6;
       final rows = (values.length / cols).ceil();
-      final w = (c.maxWidth - 8 * (cols - 1)) / cols;
-      final h = ((c.maxHeight - 8 * (rows - 1)) / rows).clamp(40.0, 120.0);
-      return Wrap(spacing: 8, runSpacing: 8, children: [
+      final w = (c.maxWidth - 10 * (cols - 1)) / cols;
+      final h = ((c.maxHeight - 10 * (rows - 1)) / rows).clamp(36.0, 96.0);
+      return Wrap(spacing: 10, runSpacing: 10, children: [
         for (final v in values)
           SizedBox(
             width: w,
             height: h,
-            child: FilledButton(
+            child: OutlinedButton(
               key: Key('tender-$v'),
               onPressed: _busy ? null : () => setState(() => _taps.add(v)),
-              style: FilledButton.styleFrom(
-                backgroundColor: notes ? scheme.primaryContainer : scheme.secondaryContainer,
-                foregroundColor: notes ? scheme.onPrimaryContainer : scheme.onSecondaryContainer,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: scheme.surface,
+                foregroundColor: scheme.onSurface,
+                side: BorderSide(color: scheme.outline.withValues(alpha: 0.6)),
                 padding: EdgeInsets.zero,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(notes ? 8 : 40)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(round ? 50 : 12)),
               ),
-              child: Text(denominationLabel(v), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                FittedBox(child: Text(denominationLabel(v), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+                if (_taps.contains(v))
+                  Text('× ${_taps.where((t) => t == v).length}',
+                      key: Key('tender-count-$v'), style: TextStyle(fontSize: 12, color: scheme.primary)),
+              ]),
             ),
           ),
       ]);
     });
   }
 
+  /// Sale complete: a big tick, the change to hand back and how, the bill
+  /// number, then Next customer. The receipt sits beside it.
   Widget _doneView(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
     final sale = _sale!;
+    const green = Color(0xFF1F7A3A);
     final receipt = Card.outlined(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -421,22 +557,56 @@ class _PaymentScreenState extends State<PaymentScreen> {
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Center(
+          child: Container(
+            width: 84,
+            height: 84,
+            decoration: const BoxDecoration(color: Color(0xFFE9F5EC), shape: BoxShape.circle),
+            child: const Icon(Icons.check_rounded, size: 56, color: green),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text('Bill ${sale.number.toString().padLeft(6, '0')} paid', key: const Key('done-title'), textAlign: TextAlign.center,
+            style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 16),
         if (hasCash) ...[
-          Text('Change', textAlign: TextAlign.center, style: t.headlineSmall),
-          Text(formatCents(sale.changeCents),
-              key: const Key('change-final'),
-              textAlign: TextAlign.center,
-              style: t.displayLarge?.copyWith(color: Theme.of(context).colorScheme.primary)),
+          Text('Change to give', textAlign: TextAlign.center, style: t.titleMedium),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(formatCents(sale.changeCents),
+                key: const Key('change-final'),
+                textAlign: TextAlign.center,
+                style: t.displayLarge?.copyWith(color: green, fontWeight: FontWeight.w800)),
+          ),
+          if (sale.changeCents > 0)
+            Text('Give: ${changeBreakdown(sale.changeCents)}', textAlign: TextAlign.center, style: t.bodyLarge),
         ] else
-          Text('Paid', key: const Key('paid-final'), textAlign: TextAlign.center, style: t.displayMedium),
+          Text('Paid ${formatCents(sale.paidCents)}',
+              key: const Key('paid-final'), textAlign: TextAlign.center,
+              style: t.displaySmall?.copyWith(color: green, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 16),
+        Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
+          for (final p in sale.payments)
+            Chip(
+              avatar: Icon(switch (p.tender) {
+                Tender.cash => Icons.payments_outlined,
+                Tender.card => Icons.credit_card,
+                Tender.transfer => Icons.account_balance_outlined,
+                _ => Icons.delivery_dining_outlined,
+              }, size: 18),
+              label: Text('${p.tender.label} ${formatCents(p.amountCents)}'),
+            ),
+        ]),
         const SizedBox(height: 8),
-        Text('Sale ${sale.number} saved. Receipt printed.', textAlign: TextAlign.center),
+        Text('Receipt printed.', textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
         const SizedBox(height: 24),
-        FilledButton(
+        FilledButton.icon(
           key: const Key('next-customer'),
           autofocus: true,
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 64), textStyle: const TextStyle(fontSize: 20)),
           onPressed: () => Navigator.of(context).pop(sale),
-          child: const Text('Next customer'),
+          icon: const Icon(Icons.arrow_forward),
+          label: const Text('Next customer'),
         ),
       ],
     );
@@ -446,7 +616,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
         padding: const EdgeInsets.all(16),
         child: wide
             ? Row(children: [
-                Expanded(child: left),
+                Expanded(child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 460), child: left))),
                 const SizedBox(width: 24),
                 SizedBox(width: 420, child: receipt),
               ])
