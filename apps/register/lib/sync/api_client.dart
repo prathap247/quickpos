@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import '../domain/member.dart';
 import '../domain/offer.dart';
+import '../domain/sale.dart';
 import '../domain/product.dart';
 
 /// The API refused or could not be reached.
@@ -49,6 +50,15 @@ class DeviceRegistration {
 
 /// Talks to apps/api. Data calls carry this till's device key; the server
 /// works out the store from it.
+/// A bill found on the server, from any till, with what was already
+/// returned from each of its lines (on any till).
+class RemoteBill {
+  const RemoteBill(this.sale, this.returned, this.tillName);
+  final CompletedSale sale;
+  final Map<String, int> returned;
+  final String? tillName;
+}
+
 class ApiClient {
   ApiClient({required this.baseUrl, this.deviceKey, http.Client? client, this.timeout = const Duration(seconds: 20)})
       : _http = client ?? http.Client();
@@ -144,6 +154,21 @@ class ApiClient {
   Future<(List<Offer>, String?)> offers({String? since, int limit = 500}) async {
     final j = await _send('GET', '/v1/offers', query: {'limit': '$limit', 'since': ?since});
     return ([for (final o in (j['offers'] as List).cast<Map<String, dynamic>>()) Offer.fromApi(o)], j['cursor'] as String?);
+  }
+
+  /// Completed bills with this number from every till in the store.
+  /// Refunds from [excludeRegister] are left out of `returned`: that till
+  /// counts its own, including ones not sent yet.
+  Future<List<RemoteBill>> lookupBills(int number, {String? excludeRegister}) async {
+    final j = await _send('GET', '/v1/sales/lookup', query: {'number': '$number', 'excludeRegister': ?excludeRegister});
+    return [
+      for (final s in (j['sales'] as List).cast<Map<String, dynamic>>())
+        RemoteBill(
+          CompletedSale.fromSyncJson(s),
+          {for (final e in ((s['returned'] as Map?) ?? const {}).entries) e.key as String: (e.value as num).toInt()},
+          s['tillName'] as String?,
+        )
+    ];
   }
 
   void close() => _http.close();

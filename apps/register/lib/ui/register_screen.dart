@@ -967,45 +967,55 @@ class _BasketPane extends StatelessWidget {
                   style: t.bodyMedium),
             ),
           const SizedBox(height: 12),
-          // One tap for the two most common endings: exact cash, or card.
-          Row(children: [
-            Expanded(
-              child: FilledButton.icon(
-                key: const Key('quick-cash'),
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1F7A3A), minimumSize: const Size(0, 56)),
-                onPressed: basket.isEmpty ? null : () => onQuick(Tender.cash),
-                icon: const Icon(Icons.payments_outlined),
-                label: FittedBox(child: Text('Exact cash ${formatCents(basket.cashTotalCents)}')),
+          // Most customers pay cash and need change, or split: the big
+          // button opens the cash keypad. Card and exact cash are one tap.
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              key: const Key('pay'),
+              style: FilledButton.styleFrom(minimumSize: const Size(0, 68)),
+              onPressed: basket.isEmpty ? null : onPay,
+              child: FittedBox(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Text('Pay ${formatCents(basket.totalCents)}',
+                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                  const Text('Cash & change · split · transfer', style: TextStyle(fontSize: 13)),
+                ]),
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton.icon(
-                key: const Key('quick-card'),
-                style: FilledButton.styleFrom(minimumSize: const Size(0, 56)),
-                onPressed: basket.isEmpty ? null : () => onQuick(Tender.card),
-                icon: const Icon(Icons.credit_card),
-                label: FittedBox(child: Text('Card ${formatCents(basket.totalCents)}')),
-              ),
-            ),
-          ]),
+          ),
           const SizedBox(height: 8),
           Row(children: [
             Expanded(
-              child: OutlinedButton(
-                onPressed: basket.isEmpty ? null : basket.clear,
-                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
-                child: const Text('Clear'),
+              flex: 3,
+              child: FilledButton.tonalIcon(
+                key: const Key('quick-card'),
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+                onPressed: basket.isEmpty ? null : () => onQuick(Tender.card),
+                icon: const Icon(Icons.credit_card, size: 20),
+                label: FittedBox(child: Text('Card ${formatCents(basket.totalCents)}')),
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 3,
+              child: OutlinedButton.icon(
+                key: const Key('quick-cash'),
+                style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 48), foregroundColor: const Color(0xFF1F7A3A)),
+                onPressed: basket.isEmpty ? null : () => onQuick(Tender.cash),
+                icon: const Icon(Icons.payments_outlined, size: 20),
+                label: FittedBox(child: Text('Exact ${formatCents(basket.cashTotalCents)}')),
+              ),
+            ),
+            const SizedBox(width: 8),
             Expanded(
               flex: 2,
-              child: FilledButton.tonal(
-                key: const Key('pay'),
-                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-                onPressed: basket.isEmpty ? null : onPay,
-                child: FittedBox(child: Text('Pay ${formatCents(basket.totalCents)} · change, split, other')),
+              child: TextButton(
+                key: const Key('basket-clear'),
+                onPressed: basket.isEmpty ? null : basket.clear,
+                style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
+                child: const Text('Clear'),
               ),
             ),
           ]),
