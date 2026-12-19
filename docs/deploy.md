@@ -47,6 +47,20 @@ Free plans can pause when idle, so the first sync after a quiet spell may take a
 - Owner forgot their password: `QP_OWNER_PASSWORD='new long password' node dist/cli.js reset-password owner@example.com`. Owners can also change their email and password themselves under **Account** on the owner page. Tills stay connected either way.
 - Change an owner's email: `node dist/cli.js change-email old@example.com new@example.com`.
 
+## Low stock email
+
+The owner page can email a daily list of what is out or running low. The server sends it through [Resend](https://resend.com) (free for up to 3,000 emails a month), over HTTPS, because Railway and many hosts block normal email (SMTP) ports.
+
+1. Sign up at resend.com and create an API key with "Sending access".
+2. To send to any address you need your own domain: add it under **Domains** in Resend and add the DNS records it shows. Until then you can only send to the email you signed up with, from `onboarding@resend.dev`, which is fine for testing.
+3. In Railway (or Azure later), add two variables to the API service. Paste the key only there, never in chat or a screenshot:
+   - `RESEND_API_KEY`: the key (starts with `re_`).
+   - `ALERT_FROM_EMAIL`: who it comes from, e.g. `QuickPOS <alerts@yourshop.com.au>`, or `QuickPOS <onboarding@resend.dev>` for testing.
+   - Optional `PUBLIC_URL`: the server's address for the "Open stock" button. On Railway it is filled in for you.
+4. Redeploy, then on the owner **Stock** page fill in **Send to**, pick the time and press **Send a test email now**. **Last emails** shows whether it went, and the error if it did not.
+
+The server checks every 5 minutes and sends each shop's email once a day after its chosen hour. With the variables missing, the page says email is not set up and nothing is sent.
+
 ## Backups
 
 Two layers, so one mistake never loses a shop's sales:
@@ -71,6 +85,7 @@ The tills are a third copy: every sale stays on the till and is resent if the se
 - [ ] Products imported, prices and costs checked on the owner page **Products** tab.
 - [ ] One test sale of each kind (cash, card, split, refund) and an **End of day**, then check them on the owner page.
 - [ ] Auto-lock set (5 minutes by default).
+- [ ] Low stock email: Resend key and own domain set up, owner's address saved on the Stock page, test email received.
 
 ## Till apps
 

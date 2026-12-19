@@ -8,6 +8,8 @@ import { createPool } from '../src/db/pool.ts';
 import { migrate } from '../src/db/migrate.ts';
 import { changeEmail, createStore, revokeDevice, setPassword } from '../src/auth/accounts.ts';
 import { hashKey, newDeviceKey } from '../src/auth/crypto.ts';
+import { MemoryMailer } from '../src/alerts/email.ts';
+import { runDueAlerts } from '../src/alerts/low-stock.ts';
 
 // Needs a throwaway PostgreSQL: TEST_DATABASE_URL. Skipped when unset.
 const url = process.env.TEST_DATABASE_URL;
@@ -18,6 +20,7 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
   const h = { authorization: '' };
   const other = { authorization: '' };
   let deviceId = '';
+  const mailer = new MemoryMailer('Test');
 
   async function connect(email: string, password: string, deviceName = 'Till 1') {
     return app.inject({ method: 'POST', url: '/v1/auth/register-device', payload: { email, password, deviceName } });
@@ -27,7 +30,7 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     pool = createPool(url);
     await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
     await migrate(pool);
-    app = buildApp({ pool, logger: false });
+    app = buildApp({ pool, logger: false, mailer, publicUrl: 'https://pos.example' });
     await createStore(pool, { storeId: 'store-test', storeName: 'Test Mart', ownerEmail: 'owner@test.example', ownerName: 'Olivia', password: 'correct horse 1' });
     await createStore(pool, { storeId: 'other', storeName: 'Other', ownerEmail: 'other@test.example', ownerName: 'Oscar', password: 'another pass 2' });
     let r = await connect('Owner@Test.example', 'correct horse 1');
@@ -317,7 +320,7 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(r.json().lowStockDefault, 5, 'only this store changed');
 
     r = await app.inject({ url: '/owner/stock?q=zzz%25', headers: { cookie } });
-    assert.match(r.body, /No products yet/);
+    assert.match(r.body, /No products match/);
     r = await app.inject({ url: '/owner/stock' });
     assert.equal(r.statusCode, 303, 'stock page needs sign-in');
 
@@ -603,5 +606,125 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.match(r.body, /41000,Sales,,\d/);
     assert.match(r.body, /1-1210,Card takings/);
   });
-});
 
+  test('owner stock dashboard: receive, adjust, count, alert level, archive, CSV and the daily low stock email', async () => {
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    await createStore(pool, { storeId: 'shop3', storeName: 'Corner Store', ownerEmail: 'corner@test.example', ownerName: 'Cara', password: 'corner pass 5' });
+    const key3 = newDeviceKey();
+    await pool.query(`INSERT INTO devices (id, store_id, name, key_hash) VALUES ('dev3', 'shop3', 'Till', $1)`, [hashKey(key3)]);
+    const other = { authorization: `Bearer ${key3}` };
+    let r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'corner@test.example', password: 'corner pass 5' }) });
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    const post = (url: string, o: Record<string, string>, extra: Record<string, string> = {}) =>
+      app.inject({ method: 'POST', url, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', ...extra }, payload: enc(o) });
+    const onHand = async (id: string) => Number((await pool.query(`SELECT coalesce(sum(quantity), 0) AS q FROM stock_movements WHERE product_id = $1`, [id])).rows[0].q);
+
+    r = await app.inject({
+      method: 'PUT', url: '/v1/products', headers: other,
+      payload: { products: [
+        { id: 'x-milk', name: 'Milk 2L', category: 'Dairy', priceCents: 450, costCents: 300, barcodes: ['9300000000101'] },
+        { id: 'x-bread', name: 'Bread', category: 'Bakery', priceCents: 400, costCents: 200, barcodes: [] },
+        { id: 'x-milk6', name: 'Milk 2L crate', priceCents: 2400, costCents: 1700, barcodes: [], packOf: 'x-milk', packUnits: 6 },
+      ] },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+    // 28 milk sold in the last 4 weeks = 1 a day.
+    await pool.query(`INSERT INTO stock_movements (store_id, product_id, quantity, reason, created_at) VALUES ('shop3', 'x-milk', 40, 'receive', now() - interval '20 days'), ('shop3', 'x-milk', -28, 'sale', now() - interval '2 days')`);
+
+    r = await app.inject({ url: '/owner/stock', headers: { cookie } });
+    assert.equal(r.statusCode, 200);
+    assert.match(r.body, /Milk 2L<\/a>/);
+    assert.doesNotMatch(r.body, /Milk 2L crate/, 'packs have no stock of their own');
+    assert.match(r.body, /Bread<\/a>.*?tag refund/s, 'bread is out');
+    assert.match(r.body, /12 days/, '12 milk at 1 a day');
+
+    // Receive with a new cost; adjust; count.
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'receive', quantity: '10', cost: '3.20', note: 'Inv 55' }, { origin: 'https://evil.example' });
+    assert.equal(await onHand('x-milk'), 12, 'cross-site post refused');
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'receive', quantity: '10', cost: '3.20', note: 'Inv 55' });
+    assert.match(String(r.headers.location), /msg=received/);
+    assert.equal(await onHand('x-milk'), 22);
+    const milk = (await pool.query(`SELECT cost_cents, previous_cost_cents, updated_at FROM products WHERE id = 'x-milk'`)).rows[0];
+    assert.deepEqual([Number(milk.cost_cents), Number(milk.previous_cost_cents)], [320, 300]);
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'adjust', quantity: '-2', reason: 'Damaged', note: 'dropped' });
+    assert.equal(await onHand('x-milk'), 20);
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'adjust', quantity: '0', reason: 'Damaged' });
+    assert.match(String(r.headers.location), /msg=zero/);
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'count', quantity: '17' });
+    assert.match(String(r.headers.location), /msg=counted/);
+    assert.equal(await onHand('x-milk'), 17);
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'count', quantity: '17' });
+    assert.match(String(r.headers.location), /msg=same/);
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'receive', quantity: 'lots' });
+    assert.match(String(r.headers.location), /msg=qty/);
+    r = await post('/owner/stock/item', { id: 'p-cola', action: 'receive', quantity: '5' });
+    assert.equal(r.headers.location, '/owner/stock', 'another store\'s product is not found');
+
+    // Tills see the owner's changes at their next sync.
+    const levels = Object.fromEntries((await app.inject({ url: '/v1/stock', headers: other })).json().levels.map((l: { productId: string; onHand: number }) => [l.productId, l.onHand]));
+    assert.equal(levels['x-milk'], 17);
+
+    r = await app.inject({ url: '/owner/stock/item?id=x-milk', headers: { cookie } });
+    assert.match(r.body, /Damaged: dropped/);
+    assert.match(r.body, /Cara \(owner page\)/);
+    assert.match(r.body, /Counted 17/);
+    r = await app.inject({ url: '/owner/stock/item?id=x-milk6', headers: { cookie } });
+    assert.equal(r.headers.location, '/owner/stock/item?id=x-milk', 'a pack opens its single');
+
+    // Own alert level makes milk low; suggested order covers 2 weeks + level.
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'alert', alertAt: '20' });
+    assert.equal((await pool.query(`SELECT reorder_at FROM products WHERE id = 'x-milk'`)).rows[0].reorder_at, 20);
+    r = await app.inject({ url: '/owner/stock.csv?show=low', headers: { cookie } });
+    assert.match(String(r.headers['content-type']), /text\/csv/);
+    assert.match(r.body, /^Milk 2L,Dairy,,each,17,20,28,17,23,3.20,54.40,Low\r$/m, 'order: max(14 + 20, 2 x 20) - 17 = 23');
+    r = await app.inject({ url: '/owner/stock?q=9300000000101', headers: { cookie } });
+    assert.match(r.body, /Milk 2L<\/a>/, 'search by barcode');
+    assert.doesNotMatch(r.body, /Bread<\/a>/);
+
+    // Email settings.
+    r = await post('/owner/stock/alerts', { emails: 'not an email', hour: '7' });
+    assert.match(String(r.headers.location), /msg=emails/);
+    r = await post('/owner/stock/alerts', { emails: 'Boss@Shop.example, manager@shop.example', hour: '7' });
+    assert.match(String(r.headers.location), /msg=saved/);
+    assert.deepEqual((await pool.query(`SELECT alert_emails FROM stores WHERE id = 'shop3'`)).rows[0].alert_emails, ['boss@shop.example', 'manager@shop.example']);
+    r = await post('/owner/stock/alerts/test', {});
+    assert.match(String(r.headers.location), /msg=test/);
+    assert.equal(mailer.sent.length, 1);
+    const sent = mailer.sent[0]!;
+    assert.deepEqual(sent.to, ['boss@shop.example', 'manager@shop.example']);
+    assert.equal(sent.subject, 'Corner Store: 1 out of stock, 1 running low');
+    assert.match(sent.text, /Milk 2L: 17 on hand, alert at 20, runs out 17 days, order 23/);
+    assert.match(sent.text, /Bread \(OUT\)/);
+    assert.match(sent.html, /https:\/\/pos\.example\/owner\/stock\?show=low/);
+
+    // Daily run: 6am Sydney is before the 7am setting; 7:05 sends once; a second run that day does not.
+    mailer.sent.length = 0;
+    await pool.query(`UPDATE stores SET alert_last_sent_on = NULL, timezone = 'Australia/Sydney' WHERE id = 'shop3'`);
+    assert.deepEqual(await runDueAlerts(pool, mailer, undefined, new Date('2026-12-20T06:00:00+11:00')), []);
+    assert.deepEqual(await runDueAlerts(pool, mailer, undefined, new Date('2026-12-20T07:05:00+11:00')), ['shop3']);
+    assert.deepEqual(await runDueAlerts(pool, mailer, undefined, new Date('2026-12-20T09:00:00+11:00')), []);
+    assert.equal(mailer.sent.length, 1);
+    assert.deepEqual(await runDueAlerts(pool, mailer, undefined, new Date('2026-12-21T07:00:00+11:00')), ['shop3'], 'next day');
+    r = await app.inject({ url: '/owner/stock', headers: { cookie } });
+    assert.match(r.body, /Last emails/);
+    assert.match(r.body, /Test sent/);
+
+    // Archive takes it (and its packs) off the tills; restore brings them back.
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'archive' });
+    assert.match(String(r.headers.location), /msg=archived/);
+    assert.deepEqual((await pool.query(`SELECT id FROM products WHERE store_id = 'shop3' AND NOT active ORDER BY id`)).rows.map((x) => x.id), ['x-milk', 'x-milk6']);
+    r = await app.inject({ url: '/owner/stock', headers: { cookie } });
+    assert.doesNotMatch(r.body, /id=x-milk">Change/);
+    r = await app.inject({ url: '/owner/stock?show=archived', headers: { cookie } });
+    assert.match(r.body, /id=x-milk">Change/);
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'receive', quantity: '5' });
+    assert.equal(await onHand('x-milk'), 17, 'no stock changes while archived');
+    r = await post('/owner/stock/item', { id: 'x-milk', action: 'restore' });
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM products WHERE store_id = 'shop3' AND NOT active`)).rows[0].n, 0);
+
+    // Turning the email off.
+    r = await post('/owner/stock/alerts', { emails: '', hour: '7' });
+    assert.deepEqual((await pool.query(`SELECT alert_emails FROM stores WHERE id = 'shop3'`)).rows[0].alert_emails, []);
+    assert.deepEqual(await runDueAlerts(pool, mailer, undefined, new Date('2026-12-22T08:00:00+11:00')), []);
+  });
+});

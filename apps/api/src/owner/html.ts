@@ -31,7 +31,8 @@ details summary{cursor:pointer}nav{display:flex;gap:4px;flex-wrap:wrap}.warn{col
 .fields input,.fields select{width:100%;margin-top:4px}select{font:inherit;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fff}
 label.check{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:15px}label.check input{width:auto;margin:0}
 .actions{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}a.btn{display:inline-block;text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:8px 14px;color:var(--ink)}
-.notice{background:#ecfdf3;border:1px solid #abefc6;border-radius:10px;padding:10px 14px;margin-bottom:16px}.notice.bad{background:#fef3f2;border-color:#fda29b}`;
+.notice{background:#ecfdf3;border:1px solid #abefc6;border-radius:10px;padding:10px 14px;margin-bottom:16px}.notice.bad{background:#fef3f2;border-color:#fda29b}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:0 16px}.grid2 .fields{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}`;
 
 export function page(title: string, body: string): string {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

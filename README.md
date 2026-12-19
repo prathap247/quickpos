@@ -138,6 +138,12 @@ Supermarket and bottle shop essentials:
 - **Shelf labels** (owner page): A4 sheets of 21 labels (Avery L7160 size) with price, per-kg or pack price, member price and an EAN-13 barcode, filtered by what changed recently.
 - **Accounting export** (owner page, Reports): one journal per day as a Xero manual journal CSV or a debit/credit journal CSV for MYOB, with your account codes.
 
+Inventory dashboard and low stock email:
+
+- **Owner Stock page**: search by name or barcode, filter by category, supplier, running low, out or archived, and sort by need, days left, best sellers or value. Each product shows sales in the last 4 weeks, how many days until it runs out, and a suggested order (2 weeks of sales plus the alert level). Download as CSV.
+- **Change stock from the owner page**: receive a delivery (with a new cost if it changed), adjust with a reason (damaged, expired, stolen, found...), count, set the product's own alert level, archive or restore. Every change is a stock movement marked "(owner page)" with the owner's name, and tills get the new level at their next sync. Products are archived, never deleted, so sales history and reports stay right.
+- **Daily low stock email**: up to 5 addresses get one email a day at the hour the owner picks (shop time), listing what is out or running low, grouped by supplier, with how many to order. Nothing is sent on a day when nothing is low. Sent through Resend; see "Low stock email" in [docs/deploy.md](docs/deploy.md). SMS and WhatsApp can be added later behind the same Mailer-style interface.
+
 Not yet: connected card machine (Linkly first), signed installers.
 
 ## Previews on your phone
