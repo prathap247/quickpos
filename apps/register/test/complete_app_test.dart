@@ -228,12 +228,53 @@ void main() {
       expect((await svc.members.byCode('0499000111'))!.name, 'Alex Lee');
     });
 
+    testWidgets('members are quick: full mobile picks, last 4 digits find, card scan on the sale screen, sign up from no match', (tester) async {
+      final svc = await pump(tester);
+      await svc.members.save(const Member(id: 'm-jo', name: 'Jo Park', phone: '0433 765 432', cardCode: 'M2002'));
+      await svc.members.save(const Member(id: 'm-al', name: 'Al Ng', phone: '0400 111 222'));
+      // A full mobile picks the member with no Enter.
+      await tap(tester, 'basket-member');
+      await tester.enterText(find.byKey(const Key('member-search')), '0433765432');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('member-search')), findsNothing);
+      expect(find.text('Jo Park'), findsOneWidget);
+      // On the bill: the dialog shows them on top with Remove.
+      await tap(tester, 'basket-member');
+      expect(find.byKey(const Key('member-current')), findsOneWidget);
+      await tap(tester, 'member-remove');
+      expect(find.text('Add member'), findsOneWidget);
+      // Last 4 digits.
+      await tap(tester, 'basket-member');
+      await tester.enterText(find.byKey(const Key('member-search')), '1222');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('member-m-al')), findsOneWidget);
+      expect(find.byKey(const Key('member-m-jo')), findsNothing);
+      // No match: sign up straight from the search, phone carried over.
+      await tester.enterText(find.byKey(const Key('member-search')), '0499 555 666');
+      await tester.pumpAndSettle();
+      await tap(tester, 'member-signup');
+      expect(tester.widget<TextField>(find.byKey(const Key('member-phone'))).controller!.text, '0499 555 666');
+      expect(find.byKey(const Key('member-email')), findsNothing, reason: 'extras stay folded away');
+      await tester.enterText(find.byKey(const Key('member-name')), 'Sam Lee');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.text('Sam Lee'), findsOneWidget);
+      expect((await svc.members.byCode('0499555666'))!.name, 'Sam Lee');
+      // A member card scanned into the sale screen's search box.
+      await tester.enterText(find.byKey(const Key('search-field')), 'M2002');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.text('Jo Park'), findsWidgets);
+      expect(find.text('Member Jo Park added to this bill'), findsOneWidget);
+    });
+
     testWidgets('a second member with the same email is refused', (tester) async {
       final svc = await pump(tester);
       await svc.members.save(const Member(id: 'm-x', name: 'Kim', email: 'kim@test.example'));
       await tap(tester, 'basket-member');
       await tap(tester, 'member-new');
       await tester.enterText(find.byKey(const Key('member-name')), 'Kim Two');
+      await tap(tester, 'member-more');
       await tester.enterText(find.byKey(const Key('member-email')), 'KIM@test.example');
       await tap(tester, 'member-save');
       expect(find.text('A member already has this email'), findsOneWidget);
