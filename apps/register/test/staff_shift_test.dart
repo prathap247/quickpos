@@ -56,7 +56,6 @@ Future<void> enterPin(WidgetTester tester, String pin) async {
     await tester.tap(find.byKey(Key('pin-$d')));
     await tester.pump();
   }
-  await tester.tap(find.byKey(const Key('pin-enter')));
   await tester.pumpAndSettle();
 }
 
@@ -82,6 +81,7 @@ void main() {
       expect(a.copyWith(name: 'Z').checkPin('1111'), isTrue);
       expect(Staff.validPin('123'), isFalse);
       expect(Staff.validPin('1234'), isTrue);
+      expect(Staff.validPin('12345'), isFalse);
       expect(Staff.validPin('1234567'), isFalse);
       expect(Staff.validPin('12a4'), isFalse);
       expect(StaffRole.cashier.canManage, isFalse);
@@ -222,7 +222,7 @@ void main() {
       expect(await s.shifts.openOn('reg-1'), isNull);
     });
 
-    testWidgets('lock keeps the shift; others wait unless a manager ends it', (tester) async {
+    testWidgets('lock keeps the shift; anyone can take over by closing it', (tester) async {
       final s = await pumpApp(tester);
       await enterPin(tester, '1111');
       await tester.tap(find.byKey(const Key('start-shift')));
@@ -230,10 +230,12 @@ void main() {
       await openMenu(tester, 'menu-lock');
       expect(find.text('Enter your PIN'), findsOneWidget);
 
-      // Another cashier is told to wait.
+      // Another cashier is offered a handover, and can say not now.
       await s.staff.save(Staff.withPin(id: 'kim', name: 'Kim', role: StaffRole.cashier, pin: '3333'));
       await enterPin(tester, '3333');
       expect(find.textContaining("Sam's shift is still open"), findsOneWidget);
+      await tester.tap(find.text('Not now'));
+      await tester.pumpAndSettle();
 
       // Sam comes back to the same shift.
       final open = await s.shifts.openOn('reg-1');
@@ -241,8 +243,8 @@ void main() {
       expect(find.byKey(const Key('search-field')), findsOneWidget);
       await openMenu(tester, 'menu-lock');
 
-      // A manager can end Sam's shift.
-      await enterPin(tester, '2222');
+      // Kim takes over: closes Sam's shift, then starts her own.
+      await enterPin(tester, '3333');
       await tester.tap(find.byKey(const Key('end-other-shift')));
       await tester.pumpAndSettle();
       expect(find.text('Sam, count every note and coin in the drawer.'), findsOneWidget);
@@ -251,6 +253,9 @@ void main() {
       await tester.tap(find.byKey(const Key('close-shift')));
       await tester.pumpAndSettle();
       expect(s.shifts.shifts[open!.id]!.isOpen, isFalse);
+      await tester.tap(find.byKey(const Key('shift-done')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('start-shift')), findsOneWidget, reason: 'Kim goes straight to her float');
     });
 
     testWidgets('a manager adds a cashier; PINs must be unique', (tester) async {

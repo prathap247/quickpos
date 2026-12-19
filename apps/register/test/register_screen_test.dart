@@ -52,23 +52,46 @@ void main() {
     final basket = await pump(tester);
     await tester.tap(find.byKey(const Key('product-p-cola-1-25')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('line-p-cola-1-25')));
-    await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('qty-plus')));
-    await tester.enterText(find.byKey(const Key('price-field')), '1.00');
-    await tester.pump();
-    final save = find.byKey(const Key('save-line'));
-    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    // Right on the line: + for quantity, then type a price.
+    await tester.tap(find.byKey(const Key('qty-plus-p-cola-1-25')));
+    await tester.pumpAndSettle();
+    expect(basket.lines.single.quantity, 2);
+    await tester.enterText(find.byKey(const Key('price-p-cola-1-25')), '1.00');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    // Below cost asks first; cancel keeps the old price.
+    expect(find.text('Sell below cost?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(basket.lines.single.unitPriceCents, 350);
+
+    await tester.enterText(find.byKey(const Key('price-p-cola-1-25')), '1.00');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('allow-below-cost')));
-    await tester.pump();
-    await tester.tap(save);
     await tester.pumpAndSettle();
 
     final line = basket.lines.single;
     expect(line.quantity, 2);
     expect(line.unitPriceCents, 100);
     expect(find.textContaining('BELOW COST'), findsOneWidget);
+
+    // − on a single item removes it.
+    await tester.tap(find.byKey(const Key('qty-minus-p-cola-1-25')));
+    await tester.tap(find.byKey(const Key('qty-minus-p-cola-1-25')));
+    await tester.pumpAndSettle();
+    expect(basket.isEmpty, isTrue);
+  });
+
+  testWidgets('category chips filter the products', (tester) async {
+    await pump(tester);
+    expect(find.byKey(const Key('category-all')), findsOneWidget);
+    final cats = tester.widgetList<ChoiceChip>(find.byType(ChoiceChip)).map((c) => (c.label as Text).data!).skip(1).toList();
+    expect(cats, isNotEmpty);
+    await tester.tap(find.byKey(Key('category-${cats.first}')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('product-p-milk-2l')).evaluate().length + find.byKey(const Key('product-p-cola-1-25')).evaluate().length, lessThan(2));
   });
 
   testWidgets('hiding profit hides cost figures', (tester) async {
@@ -124,11 +147,8 @@ void main() {
     await pump(tester, sales: sales);
     await tester.tap(find.byKey(const Key('product-p-cola-1-25')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('line-p-cola-1-25')));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('price-field')), '3.52');
-    await tester.pump();
-    await tester.tap(find.byKey(const Key('save-line')));
+    await tester.enterText(find.byKey(const Key('price-p-cola-1-25')), '3.52');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('pay')));
     await tester.pumpAndSettle();
