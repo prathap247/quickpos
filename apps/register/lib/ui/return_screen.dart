@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../core/money.dart';
 import '../domain/refund.dart';
 import '../domain/sale.dart';
-import '../receipt/receipt_builder.dart';
 import '../services.dart';
 import 'card_payment_dialog.dart';
 import 'manager_approval.dart';
@@ -106,7 +105,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
       );
       await svc.sales.save(refund);
       svc.sync?.nudge();
-      final doc = ReceiptBuilder(svc.store).build(refund, originalNumber: widget.sale.number);
+      final doc = svc.receipts.build(refund, originalNumber: widget.sale.number);
       try {
         if (_method == Tender.cash) await svc.hardware.drawer.open();
         await svc.hardware.printer.print(doc);

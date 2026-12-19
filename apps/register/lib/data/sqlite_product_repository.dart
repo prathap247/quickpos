@@ -41,6 +41,12 @@ class SqliteProductRepository implements ProductRepository {
   }
 
   @override
+  Future<Product?> byId(String id) async {
+    final rows = await _db.rawQuery('$_select WHERE p.active = 1 AND p.id = ?', [id]);
+    return rows.isEmpty ? null : _fromRow(rows.first);
+  }
+
+  @override
   Future<List<Product>> search(String query, {int limit = 60}) async {
     final q = query.trim();
     if (q.isEmpty) {

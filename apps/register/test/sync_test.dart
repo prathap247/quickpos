@@ -6,12 +6,17 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:quickpos_register/data/database.dart';
+import 'package:quickpos_register/data/member_repository.dart';
+import 'package:quickpos_register/data/settlement_repository.dart';
 import 'package:quickpos_register/data/sqlite_product_repository.dart';
 import 'package:quickpos_register/data/sqlite_sale_repository.dart';
 import 'package:quickpos_register/data/staff_repository.dart';
 import 'package:quickpos_register/data/stock_repository.dart';
 import 'package:quickpos_register/domain/basket.dart';
 import 'package:quickpos_register/domain/checkout.dart';
+import 'package:quickpos_register/domain/member.dart';
+import 'package:quickpos_register/domain/offer.dart';
+import 'package:quickpos_register/domain/settlement.dart';
 import 'package:quickpos_register/domain/product.dart';
 import 'package:quickpos_register/domain/shift.dart';
 import 'package:quickpos_register/domain/stock.dart';
@@ -35,6 +40,11 @@ class FakeApi {
   final stockMoves = <String, Map>{};
   final Set<String> badMoveIds = {};
   bool stockDown = false;
+  final members = <String, Map>{};
+  final offers = <String, Map>{};
+  final settlements = <String, Map>{};
+  final serverMembers = <Map<String, dynamic>>[];
+  final serverOffers = <Map<String, dynamic>>[];
 
   /// Like the API: sales take stock out, refunds and deliveries put it back.
   Map<String, int> levels() {
@@ -95,6 +105,25 @@ class FakeApi {
       case 'GET /v1/stock':
         if (stockDown) return http.Response('{"error":"down"}', 503);
         return ok({'levels': [for (final e in levels().entries) {'productId': e.key, 'onHand': e.value}], 'lowStockDefault': 8});
+      case 'PUT /v1/members':
+        for (final m in (body()['members'] as List).cast<Map>()) {
+          members[m['id'] as String] = m;
+        }
+        return ok({});
+      case 'PUT /v1/offers':
+        for (final o in (body()['offers'] as List).cast<Map>()) {
+          offers[o['id'] as String] = o;
+        }
+        return ok({});
+      case 'POST /v1/sync/settlements':
+        for (final x in (body()['settlements'] as List).cast<Map>()) {
+          settlements[x['id'] as String] = x;
+        }
+        return ok({});
+      case 'GET /v1/members':
+        return ok({'members': req.url.queryParameters['since'] == null ? serverMembers : [], 'cursor': 'm1'});
+      case 'GET /v1/offers':
+        return ok({'offers': req.url.queryParameters['since'] == null ? serverOffers : [], 'cursor': 'o1'});
       case 'GET /v1/products':
         final since = req.url.queryParameters['since'];
         final limit = int.parse(req.url.queryParameters['limit']!);
@@ -348,6 +377,38 @@ void main() {
     await seeding.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
     await seeding.syncNow();
     expect(api.pushedProducts, isEmpty);
+  });
+
+  test('members, offers and settlements go up; members and offers come down', () async {
+    final members = SqliteMemberRepository(db, clock: () => now);
+    final offers = SqliteOfferRepository(db, clock: () => now);
+    sync = SyncService(
+      db: db,
+      products: products,
+      members: members,
+      offers: offers,
+      clientFor: (url, key) => ApiClient(baseUrl: url, deviceKey: key, client: api.client),
+      clock: () => now,
+      seedCatalogue: false,
+    );
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+    await members.save(const Member(id: 'm-1', name: 'Priya', phone: '0412 345 678'));
+    await offers.save(Offer(id: 'o-1', productId: 'cola', priceCents: 200, label: 'Near expiry', endsAt: now.add(const Duration(days: 1))));
+    await SqliteSettlementRepository(db).save(Settlement(
+      id: 'st-1', registerId: 'r', tradingDay: '2026-12-13', from: now, to: now, totals: const ShiftTotals(saleCount: 0, salesCents: 0, cashCents: 0),
+      floatCents: 0, counted: const CashCount(), createdAt: now));
+    api.serverMembers.add({'id': 'm-2', 'name': 'Tom', 'phone': '0400 111 222', 'cardCode': 'M2', 'active': true, 'updatedAt': '2026-12-13T09:00:00Z'});
+    api.serverOffers.add({'id': 'o-2', 'productId': 'cola', 'priceCents': 300, 'label': 'Member special', 'membersOnly': true, 'active': true});
+    final s = await sync.syncNow();
+    expect(s.error, isNull);
+    expect(api.members['m-1']!['phone'], '0412 345 678');
+    expect(api.offers['o-1']!['priceCents'], 200);
+    expect(api.settlements['st-1']!['tradingDay'], '2026-12-13');
+    expect((await members.byCode('M2'))!.name, 'Tom');
+    expect((await offers.all()).map((o) => o.id).toSet(), {'o-1', 'o-2'});
+    expect(api.calls, contains('GET /v1/members?limit=500'));
+    await sync.syncNow();
+    expect(api.calls, contains('GET /v1/members?limit=500&since=m1'));
   });
 
   group('stock', () {

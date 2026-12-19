@@ -37,3 +37,12 @@ export function marginBasisPoints(priceCents: number, costCents: number, gstFree
 /** True when selling at priceCents would lose money against cost (ex GST). */
 export const isBelowCost = (priceCents: number, costCents: number, gstFree: boolean): boolean =>
   exGst(priceCents, gstFree) < costCents;
+
+/** Lowest GST-inclusive price that still covers cost (offers never go below it). */
+export function costFloorCents(costCents: number, gstFree: boolean): number {
+  if (gstFree) return costCents;
+  let p = Math.ceil((costCents * 11) / 10);
+  while (p > 0 && !isBelowCost(p - 1, costCents, false)) p--;
+  while (isBelowCost(p, costCents, false)) p++;
+  return p;
+}

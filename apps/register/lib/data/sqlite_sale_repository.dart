@@ -1,7 +1,9 @@
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../domain/sale.dart';
+import '../domain/shift.dart';
 import 'sale_repository.dart';
+import 'staff_repository.dart';
 import 'stock_repository.dart';
 
 class SqliteSaleRepository implements SaleRepository {
@@ -152,4 +154,8 @@ class SqliteSaleRepository implements SaleRepository {
     await db.insert('settings', {'key': 'register_id', 'value': id});
     return id;
   }
+
+  @override
+  Future<ShiftTotals> totalsBetween(DateTime from, DateTime to) => sqliteTotals(
+      _db, 'created_at >= ? AND created_at < ?', [from.toUtc().toIso8601String(), to.toUtc().toIso8601String()]);
 }

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'checkout_dialogs.dart';
 import '../core/money.dart';
 import '../data/sale_repository.dart';
 import '../domain/refund.dart';
@@ -138,7 +139,7 @@ class _SaleDetailScreenState extends State<SaleDetailScreen> {
   }
 
   Future<void> _reprint() async {
-    final doc = ReceiptBuilder(widget.services.store).build(_sale!, originalNumber: _originalNumber, copy: true);
+    final doc = widget.services.receipts.build(_sale!, originalNumber: _originalNumber, copy: true);
     try {
       await widget.services.hardware.printer.print(doc);
     } catch (e) {
@@ -152,7 +153,7 @@ class _SaleDetailScreenState extends State<SaleDetailScreen> {
     final s = _sale;
     if (s == null) return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
     final canReturn = !s.isRefund && ReturnRequest(s, alreadyReturned: _returned).anyReturnable;
-    final receipt = ReceiptBuilder(widget.services.store).build(s, originalNumber: _originalNumber);
+    final receipt = widget.services.receipts.build(s, originalNumber: _originalNumber);
     final returnedAny = _returned.values.any((q) => q > 0);
     return Scaffold(
       appBar: AppBar(title: Text('${s.isRefund ? 'Refund' : 'Sale'} ${s.number}')),
@@ -176,13 +177,7 @@ class _SaleDetailScreenState extends State<SaleDetailScreen> {
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.topLeft,
-                        child: Text(receipt.lines.join('\n'),
-                            key: const Key('sale-receipt'),
-                            style: const TextStyle(
-                                fontFamily: 'monospace',
-                                fontFamilyFallback: ['Courier New', 'Courier'],
-                                fontSize: 13,
-                                height: 1.3)),
+                        child: ReceiptView(receipt, textKey: const Key('sale-receipt')),
                       ),
                     ),
                   ),

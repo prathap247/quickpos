@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'checkout_dialogs.dart';
 import '../core/cash.dart';
 import '../core/money.dart';
 import '../domain/payment_plan.dart';
@@ -411,10 +412,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: SingleChildScrollView(
-          child: Text(_receipt!.lines.join('\n'),
-              key: const Key('receipt-text'),
-              style: const TextStyle(
-                  fontFamily: 'monospace', fontFamilyFallback: ['Courier New', 'Courier'], fontSize: 13, height: 1.3)),
+          child: ReceiptView(_receipt!, textKey: const Key('receipt-text')),
         ),
       ),
     );

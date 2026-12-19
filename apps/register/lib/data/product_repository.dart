@@ -4,6 +4,9 @@ import '../domain/product.dart';
 /// interface only, so tests and future sync code can swap the source.
 abstract class ProductRepository {
   Future<Product?> findByBarcode(String code);
+
+  /// An active product by id.
+  Future<Product?> byId(String id);
   Future<List<Product>> search(String query, {int limit = 60});
   /// Saves products made or changed on this register. With [queueSync]
   /// they are also queued to send to the API.

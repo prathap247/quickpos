@@ -17,6 +17,8 @@ export const ProductInput = z.object({
   active: z.boolean().default(true),
   /** Low stock alert at this many or fewer. Null uses the store default; left out keeps what the server has. */
   reorderAt: z.number().int().min(0).max(1_000_000).nullish(),
+  /** 18+ only (alcohol, tobacco): the till asks for an ID check. Left out keeps what the server has. */
+  ageRestricted: z.boolean().optional(),
 });
 export type ProductInput = z.infer<typeof ProductInput>;
 
@@ -30,6 +32,7 @@ interface ProductRow {
   gst_free: boolean;
   active: boolean;
   reorder_at: number | null;
+  age_restricted: boolean;
   updated_at: Date;
   cursor: string;
   barcodes: string[];
@@ -45,6 +48,7 @@ const toJson = (r: ProductRow) => ({
   gstFree: r.gst_free,
   active: r.active,
   reorderAt: r.reorder_at,
+  ageRestricted: r.age_restricted,
   barcodes: r.barcodes,
   updatedAt: r.updated_at.toISOString(),
 });
@@ -54,6 +58,38 @@ const SELECT = `
     to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor,
     COALESCE(array_agg(b.code ORDER BY b.code) FILTER (WHERE b.code IS NOT NULL), '{}') AS barcodes
   FROM products p LEFT JOIN barcodes b ON b.product_id = p.id`;
+
+/**
+ * Creates or updates one product and its barcodes inside the caller's
+ * transaction. False if the id belongs to another store.
+ */
+export async function saveProduct(client: pg.PoolClient, store: string, p: ProductInput): Promise<boolean> {
+  const owner = await client.query<{ store_id: string }>('SELECT store_id FROM products WHERE id = $1', [p.id]);
+  if (owner.rows[0] && owner.rows[0].store_id !== store) return false;
+  await client.query(
+    `INSERT INTO products (id, store_id, name, category, price_cents, cost_cents, member_price_cents, gst_free, active,
+                           reorder_at, age_restricted, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, COALESCE($12, false), clock_timestamp())
+     ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category,
+       price_cents = EXCLUDED.price_cents, cost_cents = EXCLUDED.cost_cents,
+       member_price_cents = EXCLUDED.member_price_cents, gst_free = EXCLUDED.gst_free,
+       active = EXCLUDED.active,
+       reorder_at = CASE WHEN $11 THEN EXCLUDED.reorder_at ELSE products.reorder_at END,
+       age_restricted = COALESCE($12, products.age_restricted),
+       updated_at = clock_timestamp()`,
+    [p.id, store, p.name, p.category ?? null, p.priceCents, p.costCents, p.memberPriceCents ?? null, p.gstFree, p.active,
+     p.reorderAt ?? null, p.reorderAt !== undefined, p.ageRestricted ?? null],
+  );
+  await client.query('DELETE FROM barcodes WHERE product_id = $1', [p.id]);
+  for (const code of new Set(p.barcodes)) {
+    await client.query(
+      `INSERT INTO barcodes (store_id, code, product_id) VALUES ($1, $2, $3)
+       ON CONFLICT (store_id, code) DO UPDATE SET product_id = EXCLUDED.product_id`,
+      [store, code, p.id],
+    );
+  }
+  return true;
+}
 
 export const productRoutes =
   (pool: pg.Pool): FastifyPluginAsync =>
@@ -116,31 +152,9 @@ export const productRoutes =
           [store],
         );
         for (const p of body.data.products) {
-          const owner = await client.query<{ store_id: string }>('SELECT store_id FROM products WHERE id = $1', [p.id]);
-          if (owner.rows[0] && owner.rows[0].store_id !== store) {
+          if (!(await saveProduct(client, store, p))) {
             await client.query('ROLLBACK');
             return reply.code(409).send({ error: `product ${p.id} belongs to another store` });
-          }
-          await client.query(
-            `INSERT INTO products (id, store_id, name, category, price_cents, cost_cents, member_price_cents, gst_free, active,
-                                   reorder_at, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, clock_timestamp())
-             ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category,
-               price_cents = EXCLUDED.price_cents, cost_cents = EXCLUDED.cost_cents,
-               member_price_cents = EXCLUDED.member_price_cents, gst_free = EXCLUDED.gst_free,
-               active = EXCLUDED.active,
-               reorder_at = CASE WHEN $11 THEN EXCLUDED.reorder_at ELSE products.reorder_at END,
-               updated_at = clock_timestamp()`,
-            [p.id, store, p.name, p.category ?? null, p.priceCents, p.costCents, p.memberPriceCents ?? null, p.gstFree, p.active,
-             p.reorderAt ?? null, p.reorderAt !== undefined],
-          );
-          await client.query('DELETE FROM barcodes WHERE product_id = $1', [p.id]);
-          for (const code of new Set(p.barcodes)) {
-            await client.query(
-              `INSERT INTO barcodes (store_id, code, product_id) VALUES ($1, $2, $3)
-               ON CONFLICT (store_id, code) DO UPDATE SET product_id = EXCLUDED.product_id`,
-              [store, code, p.id],
-            );
           }
         }
         await client.query('COMMIT');
