@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../data/product_repository.dart';
+import '../data/stock_repository.dart';
 import 'api_client.dart';
 
 class SyncConfig {
@@ -57,6 +58,7 @@ class SyncService {
     DateTime Function()? clock,
     this.batchSize = 100,
     this.pullLimit = 500,
+    this.seedCatalogue = true,
   })  : _clientFor = clientFor ?? ((url, key) => ApiClient(baseUrl: url, deviceKey: key)),
         _clock = clock ?? DateTime.now;
 
@@ -66,6 +68,9 @@ class SyncService {
   final DateTime Function() _clock;
   final int batchSize;
   final int pullLimit;
+
+  /// Send this till's catalogue to a store that has none (see _seedCatalogue).
+  final bool seedCatalogue;
 
   final status = ValueNotifier(const SyncStatus());
   Future<SyncStatus>? _running;
@@ -100,7 +105,10 @@ class SyncService {
     await _set('device_key', c?.deviceKey);
     await _set('store_id', c?.storeId);
     await _set('store_name', c?.storeName);
-    if (old?.url != c?.url || old?.storeId != c?.storeId) await _set('product_cursor', null);
+    if (old?.url != c?.url || old?.storeId != c?.storeId) {
+      await _set('product_cursor', null);
+      await _set('catalogue_checked', null);
+    }
     _failures = 0;
     _nextRun = DateTime.fromMillisecondsSinceEpoch(0);
     status.value = status.value.copyWith(clearError: true);
@@ -163,7 +171,7 @@ class SyncService {
     refreshCounts();
   }
 
-  /// One full round: push the outbox, then pull products. Safe to call
+  /// One full round: push the outbox, then pull products and stock levels. Safe to call
   /// while a round is running; it joins that round.
   Future<SyncStatus> syncNow() => _running ??= _round().whenComplete(() => _running = null);
 
@@ -176,8 +184,10 @@ class SyncService {
     status.value = status.value.copyWith(running: true, configured: true);
     final client = _clientFor(c.url, c.deviceKey);
     try {
+      await _seedCatalogue(client);
       await _push(client);
       await _pull(client);
+      await SqliteStockRepository.applyLevels(db, await client.stockLevels());
       final now = _clock();
       await _set('last_sync', now.toUtc().toIso8601String());
       _failures = 0;
@@ -197,6 +207,30 @@ class SyncService {
     return status.value;
   }
 
+  /// Once per store: if the server has no products yet, send this till's
+  /// catalogue (products made before it was connected, or the starter
+  /// catalogue), so sales and stock moves for them count on the server.
+  /// A store that already has products keeps its own.
+  Future<void> _seedCatalogue(ApiClient client) async {
+    if (!seedCatalogue || await _setting('catalogue_checked') != null) return;
+    final first = await client.products(limit: 1);
+    if (first.length == 0) {
+      final local = await products.search('', limit: 1 << 30);
+      final at = _clock().toUtc().toIso8601String();
+      // Before anything already queued, so the products arrive first.
+      final firstSeq = (await db.rawQuery('SELECT COALESCE(MIN(seq), 1) AS s FROM outbox')).first['s'] as int;
+      await db.transaction((txn) async {
+        final b = txn.batch();
+        var seq = firstSeq - local.length - 1;
+        for (final p in local) {
+          b.insert('outbox', {'seq': seq++, 'kind': 'product', 'payload': jsonEncode(p.toSyncJson()), 'created_at': at});
+        }
+        await b.commit(noResult: true);
+      });
+    }
+    await _set('catalogue_checked', '1');
+  }
+
   Future<void> _push(ApiClient client) async {
     while (true) {
       final rows = await db.query('outbox',
@@ -207,7 +241,7 @@ class SyncService {
       final batch = rows.takeWhile((r) => r['kind'] == kind).toList();
       try {
         await client.push(kind, [for (final r in batch) jsonDecode(r['payload'] as String) as Map<String, dynamic>]);
-        await _markSent(batch);
+        await _markSent(batch, kind);
       } on ApiException catch (e) {
         if (!e.rejected) rethrow;
         // One bad row must not hold up the rest: send one at a time and
@@ -215,7 +249,7 @@ class SyncService {
         for (final r in batch) {
           try {
             await client.push(kind, [jsonDecode(r['payload'] as String) as Map<String, dynamic>]);
-            await _markSent([r]);
+            await _markSent([r], kind);
           } on ApiException catch (e) {
             if (!e.rejected) rethrow;
             await db.update('outbox', {'error': e.toString(), 'attempts': (r['attempts'] as int) + 1},
@@ -226,13 +260,20 @@ class SyncService {
     }
   }
 
-  Future<void> _markSent(List<Map<String, Object?>> rows) async {
+  Future<void> _markSent(List<Map<String, Object?>> rows, String kind) async {
     final at = _clock().toUtc().toIso8601String();
-    final b = db.batch();
-    for (final r in rows) {
-      b.update('outbox', {'sent_at': at}, where: 'seq = ?', whereArgs: [r['seq']]);
-    }
-    await b.commit(noResult: true);
+    await db.transaction((txn) async {
+      final b = txn.batch();
+      for (final r in rows) {
+        b.update('outbox', {'sent_at': at}, where: 'seq = ?', whereArgs: [r['seq']]);
+      }
+      await b.commit(noResult: true);
+      if (kind == 'sale' || kind == 'stock') {
+        final ids = [for (final r in rows) (jsonDecode(r['payload'] as String) as Map<String, dynamic>)['id'] as String];
+        await SqliteStockRepository.markSent(txn,
+            saleIds: kind == 'sale' ? ids : const [], moveIds: kind == 'stock' ? ids : const []);
+      }
+    });
   }
 
   Future<void> _pull(ApiClient client) async {

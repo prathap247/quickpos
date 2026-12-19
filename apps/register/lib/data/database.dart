@@ -8,7 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 /// of the catalogue and saves every sale here first, so it keeps selling
 /// when the internet drops. Shapes mirror the API's PostgreSQL schema.
 class LocalDb {
-  static const version = 6;
+  static const version = 7;
 
   /// Ordered migrations. Never edit one that has shipped; add a new entry.
   static const List<List<String>> migrations = [
@@ -129,6 +129,31 @@ class LocalDb {
       'ALTER TABLE outbox ADD COLUMN error TEXT',
       'ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0',
       'CREATE INDEX outbox_pending ON outbox(sent_at, error, seq)',
+    ],
+    // v7: inventory. Every sale, refund, delivery, adjustment and count is a
+    // stock move. On hand = the server's last level + moves it has not had
+    // yet (synced 0 = not sent, 2 = sent but not in the pulled levels yet),
+    // so the till stays right offline and across tills.
+    [
+      '''CREATE TABLE stock_moves (
+           id TEXT PRIMARY KEY,
+           product_id TEXT NOT NULL,
+           quantity INTEGER NOT NULL,
+           reason TEXT NOT NULL,
+           ref_id TEXT,
+           note TEXT,
+           staff_name TEXT,
+           unit_cost_cents INTEGER,
+           created_at TEXT NOT NULL,
+           synced INTEGER NOT NULL DEFAULT 0
+         )''',
+      'CREATE INDEX stock_moves_product ON stock_moves(product_id, synced)',
+      'CREATE INDEX stock_moves_ref ON stock_moves(ref_id)',
+      'CREATE INDEX stock_moves_created ON stock_moves(created_at)',
+      '''CREATE TABLE stock_levels (
+           product_id TEXT PRIMARY KEY,
+           on_hand INTEGER NOT NULL
+         )''',
     ],
   ];
 

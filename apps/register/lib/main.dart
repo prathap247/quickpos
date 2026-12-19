@@ -7,6 +7,7 @@ import 'data/demo_catalogue.dart';
 import 'data/sqlite_product_repository.dart';
 import 'data/sqlite_sale_repository.dart';
 import 'data/staff_repository.dart';
+import 'data/stock_repository.dart';
 import 'domain/checkout.dart';
 import 'domain/staff.dart';
 import 'hardware/hardware.dart';
@@ -32,6 +33,7 @@ Future<void> main() async {
       staff: staff,
       shifts: SqliteShiftRepository(db),
       sync: sync,
+      stock: SqliteStockRepository(db),
     ),
   ));
 }

@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { authRoutes, deviceAuth } from './auth/routes.js';
 import { ownerRoutes } from './owner/routes.js';
 import { productRoutes } from './routes/products.js';
+import { stockRoutes } from './routes/stock.js';
 import { syncRoutes } from './routes/sync.js';
 
 export interface AppDeps {
@@ -37,6 +38,7 @@ export function buildApp({ pool, logger = true, trustProxy = false }: AppDeps): 
       api.addHook('onRequest', deviceAuth(pool));
       api.register(productRoutes(pool));
       api.register(syncRoutes(pool));
+      api.register(stockRoutes(pool));
     },
     { prefix: '/v1' },
   );

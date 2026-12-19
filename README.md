@@ -15,7 +15,7 @@ The register keeps selling when the internet drops. Every amount of money is an 
 
 Planned: `apps/backoffice` (owner web app) from M1 part 2.
 
-## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments, returns, M5 sync
+## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments, returns, M5 sync, inventory
 
 Working now in the register:
 
@@ -90,7 +90,18 @@ Server login (for putting the server online):
 - A lost till is blocked with `revoke-device`; other tills keep working.
 - The server ships as a Docker image (`apps/api/Dockerfile`). See [docs/deploy.md](docs/deploy.md) for the free test setup and the move to Azure.
 
-Not yet: store details from settings (a demo store is used).
+Inventory:
+
+- **Stock** screen (warehouse icon): every product's stock on hand, lowest stock in red.
+- **Receive delivery** (anyone): scan the product, enter the quantity and the cost per unit; a new cost updates the product.
+- **Adjust** (manager PIN): remove damaged, expired or stolen stock, or add stock that was found, with the reason recorded.
+- **Count** (manager PIN): enter what is on the shelf; the difference is recorded as a stocktake move.
+- Every sale takes stock out and every refund puts it back, in the same save as the sale, so stock is right offline.
+- On hand = the server's level for the whole store (`GET /v1/stock`, pulled after each sync) + this till's moves the server has not counted yet. Deliveries, adjustments and counts go to `POST /v1/sync/stock`.
+- When a till connects to a store with no products yet, it sends its catalogue first, so sales and stock count on the server.
+- Owner page: **Stock** tab with stock on hand (lowest first), stock value at cost, and the latest deliveries, adjustments and counts.
+
+Not yet: store details from settings (a demo store is used); reorder levels and purchase orders.
 
 ## Previews on your phone
 
@@ -147,6 +158,8 @@ Endpoints (all `/v1` data routes need `Authorization: Bearer <till key>`):
 | PUT | `/v1/products` | Create or update up to 1,000 products (back office, import) |
 | POST | `/v1/sync/sales` | Register outbox push. Idempotent on sale id; totals and GST recomputed on the server |
 | POST | `/v1/sync/shifts` | Closed shifts from the register. Upsert on shift id |
+| POST | `/v1/sync/stock` | Deliveries, adjustments and counts from the register. Idempotent on move id; unknown products refused |
+| GET | `/v1/stock` | Stock on hand per product for the till's store |
 
 ## Architecture overview
 

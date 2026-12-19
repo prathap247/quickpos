@@ -5,6 +5,7 @@ import 'data/demo_catalogue.dart';
 import 'data/memory_product_repository.dart';
 import 'data/sale_repository.dart';
 import 'data/staff_repository.dart';
+import 'data/stock_repository.dart';
 import 'domain/checkout.dart';
 import 'domain/staff.dart';
 import 'hardware/hardware.dart';
@@ -24,6 +25,9 @@ void main() {
       staff: MemoryStaffRepository(demoStaff()),
       shifts: MemoryShiftRepository(sales),
       demoHints: true,
+      stock: MemoryStockRepository(sales,
+          start: {for (final (i, p) in demoCatalogue.indexed) p.id: i == 2 ? 0 : 6 + (i * 7) % 30},
+          names: {for (final p in demoCatalogue) p.id: p.name}),
     ),
   ));
 }

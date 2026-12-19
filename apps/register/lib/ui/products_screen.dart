@@ -23,6 +23,7 @@ class ProductsScreen extends StatefulWidget {
 class _ProductsScreenState extends State<ProductsScreen> {
   final _query = TextEditingController();
   List<Product> _items = const [];
+  Map<String, int> _onHand = const {};
   late final String Function() _newId = widget.newId ?? const Uuid().v7;
 
   @override
@@ -39,7 +40,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   Future<void> _refresh() async {
     final r = await widget.services.products.search(_query.text, limit: 500);
-    if (mounted) setState(() => _items = r);
+    final stock = await widget.services.stock?.onHand(r.map((p) => p.id)) ?? const <String, int>{};
+    if (mounted) {
+      setState(() {
+        _items = r;
+        _onHand = stock;
+      });
+    }
   }
 
   Future<void> _edit([Product? p]) async {
@@ -109,6 +116,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   if (p.barcodes.isNotEmpty) p.barcodes.first else 'No barcode',
                   if (p.category != null) p.category!,
                   'Cost ${formatCents(p.costCents)}',
+                  if (widget.services.stock != null) '${_onHand[p.id] ?? 0} on hand',
                   if (p.gstFree) 'GST-free',
                 ].join(' · ')),
                 trailing: Column(

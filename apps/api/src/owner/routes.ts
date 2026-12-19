@@ -111,6 +111,14 @@ export const ownerRoutes =
       return dashboard(pool, o, date);
     });
 
+    app.get('/owner/stock', async (req, reply) => {
+      const o = await owner(req);
+      if (!o) return reply.redirect('/owner', 303);
+      const q = z.string().trim().max(100).catch('').parse((req.query as { q?: unknown }).q);
+      reply.type('text/html; charset=utf-8');
+      return stockPage(pool, o, q);
+    });
+
     app.post('/owner/login', async (req, reply) => {
       reply.type('text/html; charset=utf-8');
       if (!sameOrigin(req)) return reply.code(403).send(loginPage('Please sign in from this page.'));
@@ -162,6 +170,68 @@ export const ownerRoutes =
       return reply.redirect('/owner#tills', 303);
     });
   };
+
+const nav = (on: 'sales' | 'stock') =>
+  `<nav><a href="/owner"${on === 'sales' ? ' aria-current="page"' : ''}>Sales</a><a href="/owner/stock"${on === 'stock' ? ' aria-current="page"' : ''}>Stock</a></nav>`;
+
+const signOut = (o: Owner) =>
+  `<form method="post" action="/owner/logout"><button class="ghost" type="submit">Sign out ${esc(o.name)}</button></form>`;
+
+const REASON: Record<string, string> = { receive: 'Delivery', adjust: 'Adjustment', stocktake: 'Stocktake', sale: 'Sale', refund: 'Refund' };
+
+/** Stock on hand for every active product (lowest first), and the latest stock changes made on tills. */
+async function stockPage(pool: pg.Pool, o: Owner, q: string): Promise<string> {
+  const [levels, moves] = await Promise.all([
+    pool.query<{ name: string; category: string | null; cost_cents: string; price_cents: string; on_hand: string }>(
+      `SELECT p.name, p.category, p.cost_cents, p.price_cents, coalesce(sum(m.quantity), 0) AS on_hand
+         FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id AND m.store_id = p.store_id
+        WHERE p.store_id = $1 AND p.active AND ($2 = '' OR p.name ILIKE '%' || $2 || '%')
+        GROUP BY p.id ORDER BY on_hand, p.name LIMIT 1000`,
+      [o.storeId, q.replace(/[\\%_]/g, (c) => '\\' + c)],
+    ),
+    pool.query<{ at: string; name: string; quantity: number; reason: string; note: string | null; staff_name: string | null }>(
+      `SELECT to_char(m.created_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS at, p.name, m.quantity, m.reason, m.note, m.staff_name
+         FROM stock_movements m JOIN products p ON p.id = m.product_id
+        WHERE m.store_id = $1 AND m.reason IN ('receive', 'adjust', 'stocktake')
+        ORDER BY m.created_at DESC LIMIT 50`,
+      [o.storeId, o.tz],
+    ),
+  ]);
+  const value = levels.rows.reduce((a, r) => a + Math.max(0, Number(r.on_hand)) * Number(r.cost_cents), 0);
+  const out = levels.rows.filter((r) => Number(r.on_hand) <= 0).length;
+  const rows = levels.rows
+    .map((r) => {
+      const n = Number(r.on_hand);
+      return `<tr><td>${esc(r.name)}${r.category ? ` <span class="mute">· ${esc(r.category)}</span>` : ''}</td>
+        <td class="n ${n <= 0 ? 'bad' : ''}">${esc(n)}</td><td class="n">${money(r.cost_cents)}</td><td class="n">${money(Math.max(0, n) * Number(r.cost_cents))}</td></tr>`;
+    })
+    .join('');
+  const moveRows = moves.rows
+    .map(
+      (m) => `<tr><td>${esc(m.at)}</td><td>${esc(m.name)}</td><td>${esc(REASON[m.reason] ?? m.reason)}${m.note ? ` <span class="mute">· ${esc(m.note)}</span>` : ''}</td>
+        <td>${esc(m.staff_name ?? '')}</td><td class="n ${m.quantity < 0 ? 'bad' : ''}">${m.quantity > 0 ? '+' : ''}${esc(m.quantity)}</td></tr>`,
+    )
+    .join('');
+  return page(
+    `Stock · ${o.storeName}`,
+    `<header><h1>${esc(o.storeName)}</h1>${nav('stock')}
+      <form method="get" action="/owner/stock"><input type="search" name="q" value="${esc(q)}" placeholder="Search products" aria-label="Search products"> <button class="ghost" type="submit">Search</button></form>
+      ${signOut(o)}</header>
+    <main>
+      <div class="tiles">
+        ${`<div class="tile"><b>${money(value)}</b><span>Stock value at cost</span></div>`}
+        ${`<div class="tile"><b class="${out ? 'bad' : ''}">${out}</b><span>Out of stock or below zero</span></div>`}
+        ${`<div class="tile"><b>${levels.rows.length}</b><span>Products${q ? ' matching' : ''}</span></div>`}
+      </div>
+      <section class="card"><h2>Stock on hand (lowest first)</h2>
+        ${levels.rows.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">On hand</th><th class="n">Cost</th><th class="n">Value</th></tr>${rows}</table></div>` : '<p class="mute">No products yet. They arrive when a till syncs.</p>'}
+      </section>
+      <section class="card"><h2>Latest deliveries, adjustments and counts</h2>
+        ${moves.rows.length ? `<div class="scroll"><table><tr><th>When</th><th>Product</th><th>Type</th><th>By</th><th class="n">Change</th></tr>${moveRows}</table></div>` : '<p class="mute">None yet. Use Stock on a till to receive a delivery or count stock.</p>'}
+      </section>
+    </main>`,
+  );
+}
 
 async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string> {
   const day =
@@ -261,9 +331,9 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
 
   return page(
     `${o.storeName} · QuickPOS`,
-    `<header><h1>${esc(o.storeName)}</h1>
+    `<header><h1>${esc(o.storeName)}</h1>${nav('sales')}
       <form method="get" action="/owner"><input type="date" name="date" value="${esc(day)}" aria-label="Day"> <button class="ghost" type="submit">Show</button></form>
-      <form method="post" action="/owner/logout"><button class="ghost" type="submit">Sign out ${esc(o.name)}</button></form></header>
+      ${signOut(o)}</header>
     <main>
       <div class="tiles">
         ${tile('Sales', money(t.gross))}

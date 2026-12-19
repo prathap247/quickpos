@@ -16,6 +16,7 @@ import 'products_screen.dart';
 import 'sales_history_screen.dart';
 import 'shift_gate.dart';
 import 'staff_screen.dart';
+import 'stock_screen.dart';
 import 'sync_screen.dart';
 import 'theme.dart';
 
@@ -246,6 +247,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
               _queryFocus.requestFocus();
             },
           ),
+          if (widget.services.stock != null)
+            IconButton(
+              key: const Key('open-stock'),
+              tooltip: 'Stock',
+              icon: const Icon(Icons.warehouse_outlined),
+              onPressed: () async {
+                await Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => StockScreen(services: widget.services, session: widget.session)));
+                _queryFocus.requestFocus();
+              },
+            ),
           if (widget.session != null) _staffMenu(widget.session!),
           Row(children: [
             // Phones have no room for the label; the switch keeps its tooltip.

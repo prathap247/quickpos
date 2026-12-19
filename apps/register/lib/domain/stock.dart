@@ -1,0 +1,68 @@
+/// Why stock changed. Sales and refunds are recorded with the sale; the
+/// rest are made on the Stock screen.
+enum StockReason {
+  sale('Sale'),
+  refund('Refund'),
+  receive('Delivery'),
+  adjust('Adjustment'),
+  stocktake('Stocktake');
+
+  const StockReason(this.label);
+  final String label;
+
+  /// Made on the Stock screen and sent to the API as stock moves. Sales and
+  /// refunds reach the API inside the sale instead.
+  bool get manual => this == receive || this == adjust || this == stocktake;
+}
+
+/// Ready-made notes for an adjustment, so reports group them.
+const adjustNotes = ['Damaged', 'Expired', 'Stolen', 'Found', 'Other'];
+
+class StockMove {
+  const StockMove({
+    required this.id,
+    required this.productId,
+    required this.quantity,
+    required this.reason,
+    required this.createdAt,
+    this.refId,
+    this.note,
+    this.staffName,
+    this.unitCostCents,
+  }) : assert(quantity != 0);
+
+  final String id;
+  final String productId;
+
+  /// Positive adds stock, negative takes it away.
+  final int quantity;
+  final StockReason reason;
+  final DateTime createdAt;
+
+  /// The sale a sale or refund move came from.
+  final String? refId;
+  final String? note;
+  final String? staffName;
+
+  /// Cost per unit on the delivery, when known.
+  final int? unitCostCents;
+
+  /// Shape of POST /v1/sync/stock (apps/api/src/routes/stock.ts).
+  Map<String, Object?> toSyncJson() => {
+        'id': id,
+        'productId': productId,
+        'quantity': quantity,
+        'reason': reason.name,
+        'note': note,
+        'staffName': staffName,
+        'unitCostCents': unitCostCents,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+      };
+}
+
+/// A move with its product name, for the Stock screen's history.
+class StockMoveView {
+  const StockMoveView(this.move, this.productName);
+  final StockMove move;
+  final String productName;
+}

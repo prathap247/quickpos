@@ -9,10 +9,12 @@ import 'package:quickpos_register/data/database.dart';
 import 'package:quickpos_register/data/sqlite_product_repository.dart';
 import 'package:quickpos_register/data/sqlite_sale_repository.dart';
 import 'package:quickpos_register/data/staff_repository.dart';
+import 'package:quickpos_register/data/stock_repository.dart';
 import 'package:quickpos_register/domain/basket.dart';
 import 'package:quickpos_register/domain/checkout.dart';
 import 'package:quickpos_register/domain/product.dart';
 import 'package:quickpos_register/domain/shift.dart';
+import 'package:quickpos_register/domain/stock.dart';
 import 'package:quickpos_register/sync/api_client.dart';
 import 'package:quickpos_register/sync/sync_service.dart';
 import 'package:quickpos_register/ui/sync_screen.dart';
@@ -30,6 +32,23 @@ class FakeApi {
   final pushedProducts = <Map>[];
   final serverProducts = <Map<String, dynamic>>[];
   final Set<String> badSaleIds = {};
+  final stockMoves = <String, Map>{};
+  final Set<String> badMoveIds = {};
+  bool stockDown = false;
+
+  /// Like the API: sales take stock out, refunds and deliveries put it back.
+  Map<String, int> levels() {
+    final out = <String, int>{};
+    for (final s in sales.values) {
+      for (final l in (s['lines'] as List).cast<Map>()) {
+        out[l['productId'] as String] = (out[l['productId']] ?? 0) - (l['quantity'] as int);
+      }
+    }
+    for (final m in stockMoves.values) {
+      out[m['productId'] as String] = (out[m['productId']] ?? 0) + (m['quantity'] as int);
+    }
+    return out;
+  }
 
   late final client = MockClient((req) async {
     if (!up) throw const SocketException('connection refused');
@@ -66,6 +85,16 @@ class FakeApi {
       case 'PUT /v1/products':
         pushedProducts.addAll((body()['products'] as List).cast<Map>());
         return ok({});
+      case 'POST /v1/sync/stock':
+        final list = (body()['moves'] as List).cast<Map>();
+        if (list.any((m) => badMoveIds.contains(m['id']))) return http.Response('{"error":"bad move"}', 400);
+        for (final m in list) {
+          stockMoves[m['id'] as String] = m;
+        }
+        return ok({'accepted': [for (final m in list) m['id']], 'duplicates': []});
+      case 'GET /v1/stock':
+        if (stockDown) return http.Response('{"error":"down"}', 503);
+        return ok({'levels': [for (final e in levels().entries) {'productId': e.key, 'onHand': e.value}]});
       case 'GET /v1/products':
         final since = req.url.queryParameters['since'];
         final limit = int.parse(req.url.queryParameters['limit']!);
@@ -108,6 +137,7 @@ void main() {
       clock: () => now,
       batchSize: 2,
       pullLimit: 2,
+      seedCatalogue: false,
     );
   });
 
@@ -208,7 +238,7 @@ void main() {
     api.calls.clear();
     api.serverProducts.add(apiProduct('p1', '2026-12-13T02:00:00.000000Z', active: false));
     await sync.syncNow();
-    expect(api.calls.single, contains('since=2026-12-13T01%3A00%3A00.000003Z'));
+    expect(api.calls.where((c) => c.startsWith('GET /v1/products')).single, contains('since=2026-12-13T01%3A00%3A00.000003Z'));
     expect(await products.findByBarcode('bc-p1'), isNull);
     expect((await products.search('Item')).map((p) => p.id), ['cola', 'p2']);
   });
@@ -220,11 +250,11 @@ void main() {
     await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
     api.calls.clear();
     await sync.syncNow();
-    expect(api.calls.single, contains('since='));
+    expect(api.calls.where((c) => c.startsWith('GET /v1/products')).single, contains('since='));
     await sync.saveConfig(const SyncConfig('https://api2.test', 'key-1', storeId: 'store-1'));
     api.calls.clear();
     await sync.syncNow();
-    expect(api.calls.single, isNot(contains('since=')));
+    expect(api.calls.where((c) => c.startsWith('GET /v1/products')).single, isNot(contains('since=')));
   });
 
   test('connect: owner signs in once, only the key is kept', () async {
@@ -284,5 +314,106 @@ void main() {
     expect(find.text('Connected to Test Mart.'), findsOneWidget);
     expect(find.text('Waiting to send: 0'), findsOneWidget);
     expect(api.sales, hasLength(1));
+  });
+
+  test('a store with no products gets this till\'s catalogue first, once', () async {
+    final seeding = SyncService(
+      db: db,
+      products: products,
+      clientFor: (url, key) => ApiClient(baseUrl: url, deviceKey: key, client: api.client),
+      clock: () => now,
+    );
+    await products.upsertAll([cola], queueSync: false); // starter catalogue
+    await seeding.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+    await sell('a');
+    await seeding.syncNow();
+    expect(api.calls.where((c) => !c.startsWith('GET')), ['PUT /v1/products', 'POST /v1/sync/sales'],
+        reason: 'products go before the sale that needs them');
+    expect(api.pushedProducts.single['id'], 'cola');
+    api.serverProducts.add(apiProduct('p9', '2026-12-13T01:00:00.000000Z'));
+    api.calls.clear();
+    await seeding.syncNow();
+    expect(api.calls.where((c) => c.startsWith('PUT')), isEmpty, reason: 'only once');
+  });
+
+  test('a store that already has products does not get this till\'s catalogue', () async {
+    final seeding = SyncService(
+      db: db,
+      products: products,
+      clientFor: (url, key) => ApiClient(baseUrl: url, deviceKey: key, client: api.client),
+      clock: () => now,
+    );
+    await products.upsertAll([cola], queueSync: false);
+    api.serverProducts.add(apiProduct('p1', '2026-12-13T01:00:00.000000Z'));
+    await seeding.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+    await seeding.syncNow();
+    expect(api.pushedProducts, isEmpty);
+  });
+
+  group('stock', () {
+    late SqliteStockRepository stock;
+    setUp(() => stock = SqliteStockRepository(db));
+    Future<int> onHand() async => (await stock.onHand(['cola']))['cola']!;
+    StockMove move(String id, int q, [StockReason r = StockReason.receive]) =>
+        StockMove(id: id, productId: 'cola', quantity: q, reason: r, staffName: 'Sam', createdAt: now);
+
+    test('works offline: sales take stock out, deliveries and counts change it', () async {
+      expect(await onHand(), 0);
+      await stock.record(move('m1', 24));
+      await sell('a');
+      await sell('b');
+      expect(await onHand(), 22);
+      await stock.record(move('m2', -1, StockReason.adjust));
+      await stock.record(move('m1', 24)); // same move again changes nothing
+      expect(await onHand(), 21);
+      expect((await stock.recent()).map((v) => v.move.id), ['m2', 'm1'], reason: 'sales are not in the stock history');
+      expect((await db.query('outbox', where: "kind = 'stock'")).length, 2);
+    });
+
+    test('after syncing, the server level replaces sent moves without counting twice', () async {
+      await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+      await stock.record(move('m1', 24));
+      await sell('a');
+      await sync.syncNow();
+      expect(api.stockMoves.keys, ['m1']);
+      expect(api.levels()['cola'], 23);
+      expect(await onHand(), 23);
+      expect(await db.query('stock_moves', where: 'synced <> 1'), isEmpty);
+
+      // Another till sells 3 and receives 10; this till sells 1 offline.
+      api.stockMoves['other-till'] = {'id': 'other-till', 'productId': 'cola', 'quantity': 7};
+      api.up = false;
+      await sell('b');
+      await sync.syncNow();
+      expect(await onHand(), 22, reason: 'offline: last known level and the local sale');
+      api.up = true;
+      await sync.syncNow();
+      expect(await onHand(), 29, reason: '23 + 7 from the other till - 1 sold here');
+    });
+
+    test('a sent move keeps counting until levels that include it arrive', () async {
+      await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+      await stock.record(move('m1', 5));
+      // Push works but the level pull fails.
+      api.stockDown = true;
+      await sync.syncNow();
+      expect(api.stockMoves.keys, ['m1']);
+      expect(await onHand(), 5);
+      api.stockDown = false;
+      now = now.add(const Duration(hours: 1));
+      await sync.syncNow();
+      expect(await onHand(), 5);
+    });
+
+    test('a refused move is parked; the others still go', () async {
+      await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+      api.badMoveIds.add('bad');
+      await stock.record(move('bad', 3));
+      await stock.record(move('good', 2));
+      final s = await sync.syncNow();
+      expect(s.failed, 1);
+      expect(api.stockMoves.keys, ['good']);
+      expect(await onHand(), 5, reason: 'the parked move still counts here');
+    });
   });
 }

@@ -109,8 +109,18 @@ class ApiClient {
         'sale' => _send('POST', '/v1/sync/sales', body: {'sales': items}),
         'shift' => _send('POST', '/v1/sync/shifts', body: {'shifts': items}),
         'product' => _send('PUT', '/v1/products', body: {'products': items}),
+        'stock' => _send('POST', '/v1/sync/stock', body: {'moves': items}),
         _ => throw ApiException('unknown outbox kind $kind', status: 400),
       };
+
+  /// Stock on hand per product, across every till in the store.
+  Future<Map<String, int>> stockLevels() async {
+    final j = await _send('GET', '/v1/stock');
+    return {
+      for (final l in (j['levels'] as List).cast<Map<String, dynamic>>())
+        l['productId'] as String: (l['onHand'] as num).toInt()
+    };
+  }
 
   void close() => _http.close();
 }
