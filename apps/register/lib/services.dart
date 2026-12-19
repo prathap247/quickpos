@@ -82,3 +82,7 @@ class RegisterServices {
   /// Receipts laid out for this till's paper width.
   ReceiptBuilder get receipts => ReceiptBuilder(store, width: networkPrinter?.settings.columns ?? 42);
 }
+
+/// Minutes of no taps or keys before the till locks; 0 is off. Default 5.
+Future<int> autoLockMinutes(RegisterServices s) async =>
+    int.tryParse(await s.settings.get('auto_lock_minutes') ?? '') ?? 5;

@@ -53,6 +53,15 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
   late bool _drawer = _p.openDrawer;
   String? _message;
   bool _busy = false;
+  int _lockMinutes = 5;
+
+  @override
+  void initState() {
+    super.initState();
+    autoLockMinutes(s).then((m) {
+      if (mounted) setState(() => _lockMinutes = m);
+    });
+  }
 
   @override
   void dispose() {
@@ -95,6 +104,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     setState(() => _busy = true);
     s.store = _store;
     await s.settings.saveStore(_store);
+    await s.settings.set('auto_lock_minutes', '$_lockMinutes');
     final np = s.networkPrinter;
     if (np != null) {
       np.settings = _printer;
@@ -173,6 +183,22 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
             ]),
             const SizedBox(height: 8),
             Text('Printed in black and white at the top of the receipt.', style: t.bodySmall),
+            const Divider(height: 40),
+            Text('Lock the till when nobody uses it', style: t.titleMedium),
+            const SizedBox(height: 8),
+            SegmentedButton<int>(
+              key: const Key('auto-lock'),
+              segments: const [
+                ButtonSegment(value: 0, label: Text('Never')),
+                ButtonSegment(value: 2, label: Text('2 min')),
+                ButtonSegment(value: 5, label: Text('5 min')),
+                ButtonSegment(value: 10, label: Text('10 min')),
+              ],
+              selected: {_lockMinutes},
+              onSelectionChanged: (v) => setState(() => _lockMinutes = v.first),
+            ),
+            const SizedBox(height: 4),
+            Text('The sale and shift stay open; the cashier logs back in with their PIN.', style: t.bodySmall),
             const Divider(height: 40),
             Text('Receipt printer', style: t.titleMedium),
             const SizedBox(height: 4),
