@@ -15,7 +15,7 @@ The register keeps selling when the internet drops. Every amount of money is an 
 
 Planned: `apps/backoffice` (owner web app) from M1 part 2.
 
-## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments, returns, M5 sync, inventory
+## Status: M1 catalogue, M2 cash sale, M3 staff and shifts, M4 payments, returns, M5 sync, inventory, members and offers, back office
 
 Working now in the register:
 
@@ -102,7 +102,27 @@ Inventory:
 - **Running low**: each product can have its own "Low stock alert at" level (product edit screen); otherwise the store's default (5, changed on the owner page). The till shows "running low" / "out of stock".
 - Owner page: **Stock** tab with stock value at cost, Running low and Out of stock tiles (tap to filter), stock on hand (lowest first), the store's low stock setting, and the latest deliveries, adjustments and counts.
 
-Not yet: store details from settings (a demo store is used); purchase orders.
+Checkout extras:
+
+- **Park and Recall** (above the basket): put a sale aside with an optional note, serve the next customer, bring it back later. Parked sales stay on that till.
+- **Members**: "Add member" finds a member by scanning their card, typing their mobile, or name, or signs a new one up. Member prices and members-only offers apply at once; prices changed by hand stay. The receipt shows the member, each saving and "You saved".
+- **Offers** (⋮ menu, manager): member offers and daily offers (such as near-expiry), until close, 3 days, 7 days or no end. An offer price below cost is raised to the lowest price that covers cost, on the till and on the server. The till always picks the lowest of shelf, member price and live offers.
+- **18+ check**: products marked "18+ only" (liquor, tobacco; set on import from the category) ask the cashier to check ID, showing the latest birth date allowed. Refusing removes the item. Checked once per sale and recorded on it.
+- **Store and printer** (⋮ menu, manager): store name, ABN (checked with the ATO checksum), address, phone, receipt message and logo (printed in black and white). A network ESC/POS printer by IP address (port 9100, 80 or 58 mm paper) with the cash drawer plugged into it, and a test print. Browser preview has no printer.
+- **End of day** (⋮ menu, manager): today's takings by tender, opening floats + cash = expected, count the drawer, enter the card machine's settlement total, see over/short for both. Uber Eats / DoorDash and bank transfers are listed apart. Saves, prints and sends to the owner page.
+
+Owner page back office (`/owner`):
+
+- **Products**: search, add and edit (price, cost, member price, GST-free, 18+, low stock level, supplier, on sale). Below-cost prices need a tick. Tills pull changes at their next sync.
+- **Offers**: add (by product name or barcode, dates, members only) and end offers.
+- **Members**: list with visits and spend over 90 days, search, add.
+- **Reports**: by product, category and hour, and a GST summary for the BAS (G1, G3, 1A), for any dates, with CSV download.
+- **Orders**: suppliers, purchase orders (draft, filled from what is running low, ordered, received). Receiving adds the stock and updates product costs; short deliveries are entered per line.
+- **Sales** page shows each till's end-of-day settlement.
+
+API added: `PUT/GET /v1/members`, `PUT/GET /v1/offers`, `POST /v1/sync/settlements`.
+
+Not yet: real card terminal (Linkly), installers, owner password reset, auto-lock, backups.
 
 ## Previews on your phone
 
@@ -195,8 +215,8 @@ More detail in [docs/architecture.md](docs/architecture.md).
 | Milestone | Scope |
 | --- | --- |
 | **M1 Catalogue** | ✅ product list, scan/search, basket with cost/sell/profit, add/edit products, CSV/Excel import. Next: register pulls products from the API |
-| M2 Register core | ✅ cash payment with denominations 5c to $100, receipt, save sale + outbox. Next: park/recall |
+| M2 Register core | ✅ cash payment with denominations 5c to $100, receipt, save sale + outbox. park/recall ✅ |
 | M3 Staff and shifts | ✅ PIN login, roles, clock in/out with float count, blind till count and shift report. Next: auto-lock, manager PIN for overrides, API login |
 | M4 Payments | ✅ split payments; card (simulated terminal) with manual confirm on lost connection, MOTO, transfer, Uber Eats/DoorDash. Next: real terminal adapter (Linkly Cloud) for the pilot |
 | M5 Sync and reports | ✅ outbox push, product pull, shifts endpoint, offline retry. Next: API login, daily sales report, settlement and day lock |
-| M6–M8 | Stock control, offers and member pricing (never below cost), history, returns, polish |
+| M6–M8 | ✅ stock control, offers and member pricing (never below cost), age check, settlement, reports, purchase orders. Next: card terminal, go-live |
