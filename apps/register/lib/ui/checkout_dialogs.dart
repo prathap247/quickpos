@@ -6,6 +6,8 @@ import '../core/money.dart';
 import '../data/member_repository.dart';
 import '../data/parked_sale_repository.dart';
 import '../domain/member.dart';
+import '../domain/product.dart';
+import '../domain/scale_barcode.dart';
 import '../hardware/hardware.dart';
 
 /// What the member dialog decided.
@@ -224,6 +226,65 @@ class _ParkLabelDialogState extends State<_ParkLabelDialog> {
               key: const Key('park-confirm'), onPressed: () => Navigator.pop(context, _c.text.trim()), child: const Text('Park')),
         ],
       );
+}
+
+/// Asks for the weight of a loose item sold per kg. Grams, or null when cancelled.
+Future<int?> askWeight(BuildContext context, Product p) =>
+    showDialog<int>(context: context, builder: (_) => _WeightDialog(p));
+
+class _WeightDialog extends StatefulWidget {
+  const _WeightDialog(this.product);
+  final Product product;
+  @override
+  State<_WeightDialog> createState() => _WeightDialogState();
+}
+
+class _WeightDialogState extends State<_WeightDialog> {
+  final _c = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  void _ok() {
+    final g = parseKg(_c.text);
+    if (g == null) {
+      setState(() => _error = 'Enter the weight in kg, like 0.452');
+      return;
+    }
+    Navigator.pop(context, g);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final g = parseKg(_c.text);
+    return AlertDialog(
+      title: Text(widget.product.name),
+      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${formatCents(widget.product.priceCents)} per kg'),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('weight-kg'),
+          controller: _c,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(labelText: 'Weight (kg)', hintText: '0.452', errorText: _error, suffixText: 'kg'),
+          onChanged: (_) => setState(() => _error = null),
+          onSubmitted: (_) => _ok(),
+        ),
+        const SizedBox(height: 8),
+        Text(g == null ? ' ' : formatCents((widget.product.priceCents * g + 500) ~/ 1000),
+            key: const Key('weight-price'), style: Theme.of(context).textTheme.titleLarge),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(key: const Key('weight-ok'), onPressed: _ok, child: const Text('Add')),
+      ],
+    );
+  }
 }
 
 /// Lists parked sales; returns the id of the one to bring back.

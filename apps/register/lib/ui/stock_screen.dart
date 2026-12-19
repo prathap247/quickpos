@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/money.dart';
 import '../domain/product.dart';
+import '../domain/scale_barcode.dart';
 import '../domain/stock.dart';
 import '../data/stock_repository.dart';
 import '../services.dart';
@@ -57,7 +58,11 @@ class _StockScreenState extends State<StockScreen> {
 
   Future<void> _refresh() async {
     final items = await s.products.search(_query.text, limit: 200);
-    final onHand = await s.stock!.onHand(items.map((p) => p.id));
+    // A pack shows how many whole packs its single's stock makes.
+    final onHand = await s.stock!.onHand({for (final p in items) p.stockProductId});
+    for (final p in items.where((p) => p.isPack)) {
+      onHand[p.id] = (onHand[p.packOfId!] ?? 0) ~/ p.packUnits!;
+    }
     final recent = await s.stock!.recent(limit: 30);
     final low = await s.stock!.lowStockDefault();
     if (!mounted) return;
@@ -96,12 +101,22 @@ class _StockScreenState extends State<StockScreen> {
     }
   }
 
-  Future<void> _open(Product p) async {
+  Future<void> _open(Product scanned) async {
+    // A pack's stock is its single's. Deliveries can be entered in packs;
+    // adjustments and counts are in singles.
+    var p = scanned;
+    Product? pack;
+    if (scanned.isPack) {
+      final single = await s.products.byId(scanned.packOfId!);
+      if (single == null) return;
+      p = single;
+      if (_mode == StockMode.receive) pack = scanned;
+    }
     final now = (await s.stock!.onHand([p.id]))[p.id] ?? 0;
     if (!mounted) return;
     final entry = await showDialog<_Entry>(
       context: context,
-      builder: (_) => _EntryDialog(product: p, onHand: now, mode: _mode),
+      builder: (_) => _EntryDialog(product: p, onHand: now, mode: _mode, pack: pack),
     );
     if (entry == null) return;
     final who = _mode == StockMode.receive ? widget.session?.staff.name : (_approvedBy ?? widget.session?.staff.name);
@@ -110,7 +125,9 @@ class _StockScreenState extends State<StockScreen> {
       StockMode.adjust => StockReason.adjust,
       StockMode.count => StockReason.stocktake,
     };
-    final qty = _mode == StockMode.count ? entry.quantity - now : entry.quantity;
+    final each = pack?.packUnits ?? 1;
+    final qty = _mode == StockMode.count ? entry.quantity - now : entry.quantity * each;
+    final unitCost = entry.unitCostCents == null ? null : (entry.unitCostCents! + each ~/ 2) ~/ each;
     if (qty != 0) {
       await s.stock!.record(StockMove(
         id: s.newId(),
@@ -119,18 +136,30 @@ class _StockScreenState extends State<StockScreen> {
         reason: reason,
         note: entry.note,
         staffName: (who == null || who.isEmpty) ? null : who,
-        unitCostCents: entry.unitCostCents,
+        unitCostCents: unitCost,
         createdAt: s.clock(),
       ));
     }
-    if (entry.unitCostCents != null && entry.unitCostCents != p.costCents) {
-      await s.products.upsertAll([p.copyWith(costCents: entry.unitCostCents)]);
+    // A new cost: offer a price that keeps the margin, on what was received.
+    final priced = pack ?? p;
+    if (entry.unitCostCents != null && entry.unitCostCents != priced.costCents) {
+      final newPrice = mounted
+          ? await showDialog<int>(
+              context: context,
+              builder: (_) => CostChangeDialog(product: priced, newCostCents: entry.unitCostCents!),
+            )
+          : null;
+      await s.products.upsertAll([
+        priced.copyWith(costCents: entry.unitCostCents, priceCents: newPrice),
+        if (pack != null && unitCost != p.costCents) p.copyWith(costCents: unitCost),
+      ]);
     }
     s.sync?.nudge();
     if (!mounted) return;
+    String q(int n) => p.soldByWeight ? formatKg(n) : '$n';
     final msg = qty == 0
         ? '${p.name}: count matches, nothing changed'
-        : '${p.name}: ${qty > 0 ? '+' : ''}$qty, now ${now + qty} on hand';
+        : '${p.name}: ${qty > 0 ? '+' : ''}${q(qty)}, now ${q(now + qty)} on hand';
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     await _refresh();
     _queryFocus.requestFocus();
@@ -200,22 +229,25 @@ class _StockScreenState extends State<StockScreen> {
         itemBuilder: (_, i) {
           final p = _items[i];
           final n = _onHand[p.id] ?? 0;
-          final low = isLow(n, p.reorderAt, _lowDefault);
+          final low = isLow(p.soldByWeight ? (n + 999) ~/ 1000 : n, p.reorderAt, _lowDefault);
           return ListTile(
             key: Key('stock-row-${p.id}'),
             onTap: () => _open(p),
             title: Text(p.name),
-            subtitle: Text(p.barcodes.isNotEmpty ? p.barcodes.first : 'No barcode'),
+            subtitle: Text([
+              p.barcodes.isNotEmpty ? p.barcodes.first : 'No barcode',
+              if (p.isPack) 'pack of ${p.packUnits}',
+            ].join(' · ')),
             trailing: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text('$n', key: Key('on-hand-${p.id}'),
+                Text(p.soldByWeight ? formatKg(n) : '$n', key: Key('on-hand-${p.id}'),
                     style: Theme.of(context)
                         .textTheme
                         .titleMedium
                         ?.copyWith(color: n <= 0 ? lossColor : (low ? lowStockColor : null))),
-                Text(n <= 0 ? 'out of stock' : (low ? 'running low' : 'on hand'),
+                Text(n <= 0 ? 'out of stock' : (low ? 'running low' : (p.isPack ? 'packs' : 'on hand')),
                     key: Key('stock-state-${p.id}'),
                     style: TextStyle(fontSize: 12, color: n <= 0 ? lossColor : (low ? lowStockColor : null))),
               ],
@@ -265,10 +297,13 @@ class _Entry {
 }
 
 class _EntryDialog extends StatefulWidget {
-  const _EntryDialog({required this.product, required this.onHand, required this.mode});
+  const _EntryDialog({required this.product, required this.onHand, required this.mode, this.pack});
   final Product product;
   final int onHand;
   final StockMode mode;
+
+  /// Receiving in packs (cartons) of [product]: quantity and cost are per pack.
+  final Product? pack;
 
   @override
   State<_EntryDialog> createState() => _EntryDialogState();
@@ -276,7 +311,17 @@ class _EntryDialog extends StatefulWidget {
 
 class _EntryDialogState extends State<_EntryDialog> {
   final _qty = TextEditingController();
-  late final _cost = TextEditingController(text: (widget.product.costCents / 100).toStringAsFixed(2));
+  late final _cost = TextEditingController(text: ((widget.pack ?? widget.product).costCents / 100).toStringAsFixed(2));
+  bool get _kg => widget.product.soldByWeight;
+
+  /// Typed quantity: whole units, or grams for a weighed product (typed in kg).
+  int? _parse(String text) {
+    final t = text.trim();
+    if (_kg) return RegExp(r'^0*([.,]0*)?$').hasMatch(t) && t.isNotEmpty ? 0 : parseKg(t);
+    return int.tryParse(t);
+  }
+
+  String _show(int n) => _kg ? formatKg(n) : '$n';
   String _note = adjustNotes.first;
   String? _error;
 
@@ -288,17 +333,21 @@ class _EntryDialogState extends State<_EntryDialog> {
   }
 
   void _save() {
-    final n = int.tryParse(_qty.text.trim());
+    final n = _parse(_qty.text);
     final count = widget.mode == StockMode.count;
-    if (n == null || n < 0 || (!count && n == 0) || n > 1000000) {
-      setState(() => _error = count ? 'Enter how many are on the shelf (0 or more)' : 'Enter a quantity above 0');
+    if (n == null || n < 0 || (!count && n == 0) || n > (_kg ? 10000000 : 1000000)) {
+      setState(() => _error = _kg
+          ? (count ? 'Enter the kg on the shelf, like 12.5 (0 or more)' : 'Enter the kg, like 12.5')
+          : count
+              ? 'Enter how many are on the shelf (0 or more)'
+              : 'Enter a quantity above 0');
       return;
     }
     switch (widget.mode) {
       case StockMode.receive:
         final cost = parseDollars(_cost.text);
         if (cost == null) {
-          setState(() => _error = 'Enter the cost per unit, like 2.50');
+          setState(() => _error = 'Enter the cost, like 2.50');
           return;
         }
         Navigator.of(context).pop(_Entry(n, unitCostCents: cost));
@@ -313,13 +362,15 @@ class _EntryDialogState extends State<_EntryDialog> {
   @override
   Widget build(BuildContext context) {
     final p = widget.product;
-    final counted = int.tryParse(_qty.text.trim());
+    final counted = _parse(_qty.text);
+    final pack = widget.pack;
     return AlertDialog(
-      title: Text(p.name),
+      title: Text(pack?.name ?? p.name),
       content: SizedBox(
         width: 360,
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text('On hand now: ${widget.onHand}', key: const Key('entry-on-hand')),
+          Text('On hand now: ${_show(widget.onHand)}${pack != null ? ' singles of ${p.name}' : ''}',
+              key: const Key('entry-on-hand')),
           const SizedBox(height: 12),
           if (widget.mode == StockMode.adjust) ...[
             Wrap(spacing: 8, runSpacing: 8, children: [
@@ -337,10 +388,12 @@ class _EntryDialogState extends State<_EntryDialog> {
             key: const Key('entry-qty'),
             controller: _qty,
             autofocus: true,
-            keyboardType: TextInputType.number,
+            keyboardType: _kg ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.number,
             decoration: InputDecoration(
+              suffixText: _kg ? 'kg' : null,
+              helperText: pack != null ? 'Each pack adds ${pack.packUnits} singles' : null,
               labelText: switch (widget.mode) {
-                StockMode.receive => 'Quantity received',
+                StockMode.receive => pack != null ? 'Packs received' : 'Quantity received',
                 StockMode.adjust => _note == 'Found' ? 'Quantity found (adds)' : 'Quantity to remove',
                 StockMode.count => 'Counted on the shelf',
               },
@@ -354,7 +407,9 @@ class _EntryDialogState extends State<_EntryDialog> {
               key: const Key('entry-cost'),
               controller: _cost,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Cost per unit (ex GST)', prefixText: '\$'),
+              decoration: InputDecoration(
+                  labelText: pack != null ? 'Cost per pack (ex GST)' : _kg ? 'Cost per kg (ex GST)' : 'Cost per unit (ex GST)',
+                  prefixText: '\$'),
               onSubmitted: (_) => _save(),
             ),
           ],
@@ -363,7 +418,7 @@ class _EntryDialogState extends State<_EntryDialog> {
             Text(
               counted == widget.onHand
                   ? 'Matches the system'
-                  : 'Difference ${counted - widget.onHand > 0 ? '+' : ''}${counted - widget.onHand}',
+                  : 'Difference ${counted - widget.onHand > 0 ? '+' : ''}${_show(counted - widget.onHand)}',
               key: const Key('entry-diff'),
               style: TextStyle(color: counted < widget.onHand ? lossColor : null),
             ),
@@ -377,6 +432,59 @@ class _EntryDialogState extends State<_EntryDialog> {
       actions: [
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
         FilledButton(key: const Key('entry-save'), onPressed: _save, child: const Text('Save')),
+      ],
+    );
+  }
+}
+
+/// A delivery came in at a new cost. Shows the margin before and after and
+/// offers a price that keeps the old margin. Returns the new price, or null
+/// to keep the price.
+class CostChangeDialog extends StatelessWidget {
+  const CostChangeDialog({super.key, required this.product, required this.newCostCents});
+  final Product product;
+  final int newCostCents;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = product;
+    final was = marginBasisPoints(priceCents: p.priceCents, costCents: p.costCents, gstFree: p.gstFree);
+    final now = marginBasisPoints(priceCents: p.priceCents, costCents: newCostCents, gstFree: p.gstFree);
+    final up = newCostCents > p.costCents;
+    final suggest = up && was != null && was > 0
+        ? priceForMargin(costCents: newCostCents, marginBp: was, gstFree: p.gstFree)
+        : null;
+    final per = p.soldByWeight ? '/kg' : '';
+    final pct = p.costCents == 0 ? null : (newCostCents - p.costCents) * 1000 ~/ p.costCents;
+    return AlertDialog(
+      title: Text(up ? 'Cost went up' : 'Cost went down'),
+      content: SizedBox(
+        width: 380,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(p.name, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          Text('Cost ${formatCents(p.costCents)}$per → ${formatCents(newCostCents)}$per'
+              '${pct == null ? '' : ' (${pct > 0 ? '+' : ''}${(pct / 10).toStringAsFixed(1)}%)'}',
+              key: const Key('cost-change')),
+          Text('Profit at ${formatCents(p.priceCents)}$per: ${formatBasisPoints(was)} → ${formatBasisPoints(now)}',
+              key: const Key('cost-margin'),
+              style: TextStyle(color: now != null && now < 0 ? lossColor : null)),
+          if (suggest != null && suggest > p.priceCents) ...[
+            const SizedBox(height: 8),
+            Text('To keep ${formatBasisPoints(was)} profit, sell at ${formatCents(suggest)}$per.', key: const Key('cost-suggest')),
+          ],
+        ]),
+      ),
+      actions: [
+        TextButton(
+            key: const Key('cost-keep'),
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text('Keep ${formatCents(p.priceCents)}')),
+        if (suggest != null && suggest > p.priceCents)
+          FilledButton(
+              key: const Key('cost-reprice'),
+              onPressed: () => Navigator.of(context).pop(suggest),
+              child: Text('Sell at ${formatCents(suggest)}')),
       ],
     );
   }

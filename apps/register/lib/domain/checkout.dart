@@ -27,7 +27,7 @@ class Checkout {
     }
     // Ids in the order sale, lines, payment (the shared sync example relies on it).
     final saleId = _newId();
-    final lines = [for (final l in basket.lines) SaleLineRecord.fromBasket(_newId(), l)];
+    final lines = [for (final l in basket.lines) ...SaleLineRecord.fromBasket(_newId, l)];
     final plan = PaymentPlan(basket.totalCents)..addCash(_newId(), tenderedCents);
     return _build(saleId, lines, basket, plan, number, shiftId);
   }
@@ -38,7 +38,7 @@ class Checkout {
     if (plan.totalCents != basket.totalCents) throw StateError('plan is for a different total');
     if (!plan.isPaid) throw StateError('not fully paid: ${plan.remainingCents} left');
     final saleId = _newId();
-    final lines = [for (final l in basket.lines) SaleLineRecord.fromBasket(_newId(), l)];
+    final lines = [for (final l in basket.lines) ...SaleLineRecord.fromBasket(_newId, l)];
     return _build(saleId, lines, basket, plan, number, shiftId);
   }
 
@@ -89,6 +89,10 @@ class Checkout {
           costCents: l.costCents,
           gstFree: l.gstFree,
           originalLineId: l.id,
+          weightGrams: l.weightGrams,
+          stockProductId: l.stockProductId,
+          // Whole units of stock per item (a pack, or one weighed item).
+          stockQuantity: l.stockQuantity == null ? null : -(l.stockQuantity! ~/ l.quantity) * q,
         )
     ];
     return CompletedSale(

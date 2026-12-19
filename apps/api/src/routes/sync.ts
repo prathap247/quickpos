@@ -18,6 +18,11 @@ const SaleLine = z.object({
   originalLineId: z.string().max(64).nullish(),
   /** Why the price differs from the shelf: "Member price", an offer label. */
   priceNote: z.string().max(100).nullish(),
+  /** A weighed line: its weight. Quantity is 1 (or -1 on a refund). */
+  weightGrams: int.min(1).max(1_000_000).nullish(),
+  /** What the line moves in stock when not its own product and quantity: a pack's single, grams. Same sign as quantity. */
+  stockProductId: z.string().min(1).max(64).nullish(),
+  stockQuantity: int.min(-10_000_000).max(10_000_000).nullish(),
 });
 
 const Payment = z.object({
@@ -104,17 +109,18 @@ export const syncRoutes =
           for (const l of s.lines) {
             await client.query(
               `INSERT INTO sale_lines (id, sale_id, product_id, name, quantity, unit_price_cents, shelf_price_cents, cost_cents, gst_free,
-                                       original_line_id, price_note)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+                                       original_line_id, price_note, weight_grams, stock_product_id, stock_quantity)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
               [l.id, s.id, l.productId, l.name, l.quantity, l.unitPriceCents, l.shelfPriceCents, l.costCents, l.gstFree,
-               l.originalLineId ?? null, l.priceNote ?? null],
+               l.originalLineId ?? null, l.priceNote ?? null, l.weightGrams ?? null, l.stockProductId ?? null,
+               l.stockQuantity ?? null],
             );
             if (s.status !== 'voided') {
               // Stock moves only for products this store knows about.
               await client.query(
                 `INSERT INTO stock_movements (store_id, product_id, quantity, reason, ref_id)
                  SELECT $1, id, $3, $4, $5 FROM products WHERE id = $2 AND store_id = $1`,
-                [store, l.productId, -l.quantity, s.status === 'refund' ? 'refund' : 'sale', s.id],
+                [store, l.stockProductId ?? l.productId, -(l.stockQuantity ?? l.quantity), s.status === 'refund' ? 'refund' : 'sale', s.id],
               );
             }
           }

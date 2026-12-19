@@ -33,14 +33,30 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
   late final _reorder = TextEditingController(text: p?.reorderAt?.toString() ?? '');
   late bool _gstFree = p?.gstFree ?? false;
   late bool _ageRestricted = p?.ageRestricted ?? false;
+  late bool _byWeight = p?.soldByWeight ?? false;
+  late final _packOf = TextEditingController();
+  late final _packUnits = TextEditingController(text: p?.packUnits?.toString() ?? '');
   bool _saving = false;
   String? _barcodeError;
+  String? _packError;
+
+  @override
+  void initState() {
+    super.initState();
+    // Show the single's first barcode, or its name.
+    final single = p?.isPack == true ? p!.packOfId : null;
+    if (single != null) {
+      widget.repo.byId(single).then((s) {
+        if (s != null && mounted) setState(() => _packOf.text = s.barcodes.isNotEmpty ? s.barcodes.first : s.name);
+      });
+    }
+  }
 
   static String _plain(int c) => '${c ~/ 100}.${(c % 100).toString().padLeft(2, '0')}';
 
   @override
   void dispose() {
-    for (final c in [_barcode, _name, _category, _cost, _price, _member, _reorder]) {
+    for (final c in [_barcode, _name, _category, _cost, _price, _member, _reorder, _packOf, _packUnits]) {
       c.dispose();
     }
     super.dispose();
@@ -53,10 +69,40 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       .toList();
 
   Future<void> _save() async {
-    setState(() => _barcodeError = null);
+    setState(() {
+      _barcodeError = null;
+      _packError = null;
+    });
     if (!_form.currentState!.validate()) return;
     setState(() => _saving = true);
     final id = p?.id ?? widget.newId();
+    // A pack: find its single by barcode, or by an exact name.
+    String? packOf;
+    final packText = _packOf.text.trim();
+    if (packText.isNotEmpty) {
+      var single = await widget.repo.findByBarcode(packText);
+      if (single == null) {
+        final named = (await widget.repo.search(packText, limit: 5))
+            .where((x) => x.name.toLowerCase() == packText.toLowerCase())
+            .toList();
+        if (named.length == 1) single = named.first;
+      }
+      final problem = single == null
+          ? 'No product with that barcode or name'
+          : single.id == id
+              ? 'A pack cannot be a pack of itself'
+              : single.isPack
+                  ? '"${single.name}" is itself a pack'
+                  : null;
+      if (problem != null) {
+        setState(() {
+          _saving = false;
+          _packError = problem;
+        });
+        return;
+      }
+      packOf = single!.id;
+    }
     for (final code in _codes) {
       final other = await widget.repo.findByBarcode(code);
       if (other != null && other.id != id) {
@@ -78,6 +124,9 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       category: _category.text.trim().isEmpty ? null : _category.text.trim(),
       reorderAt: int.tryParse(_reorder.text.trim()),
       ageRestricted: _ageRestricted,
+      soldByWeight: packOf == null && _byWeight,
+      packOfId: packOf,
+      packUnits: packOf == null ? null : int.parse(_packUnits.text.trim()),
     );
     await widget.repo.upsertAll([product]);
     if (mounted) Navigator.of(context).pop(product);
@@ -143,7 +192,8 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
                         key: const Key('edit-cost'),
                         controller: _cost,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: const InputDecoration(labelText: 'Cost (ex GST)', prefixText: '\$'),
+                        decoration: InputDecoration(
+                            labelText: _byWeight ? 'Cost per kg (ex GST)' : 'Cost (ex GST)', prefixText: '\$'),
                         validator: _money,
                       ),
                     ),
@@ -153,7 +203,8 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
                         key: const Key('edit-price'),
                         controller: _price,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: const InputDecoration(labelText: 'Sell price (inc GST)', prefixText: '\$'),
+                        decoration: InputDecoration(
+                            labelText: _byWeight ? 'Price per kg (inc GST)' : 'Sell price (inc GST)', prefixText: '\$'),
                         validator: (v) => _money(v, required: true),
                       ),
                     ),
@@ -189,6 +240,45 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
                     value: _gstFree,
                     onChanged: (v) => setState(() => _gstFree = v),
                   ),
+                  SwitchListTile(
+                    key: const Key('edit-by-weight'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Sold by weight'),
+                    subtitle: const Text('Prices and cost per kg; stock in kg. Add the scale\'s item code (PLU) as a barcode.'),
+                    value: _byWeight,
+                    onChanged: _packOf.text.trim().isNotEmpty ? null : (v) => setState(() => _byWeight = v),
+                  ),
+                  if (!_byWeight) ...[
+                    const SizedBox(height: 8),
+                    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Expanded(
+                        flex: 2,
+                        child: TextFormField(
+                          key: const Key('edit-pack-of'),
+                          controller: _packOf,
+                          decoration: InputDecoration(
+                            labelText: 'Pack of (optional)',
+                            helperText: 'Barcode or name of the single, for a carton or six-pack',
+                            errorText: _packError,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('edit-pack-units'),
+                          controller: _packUnits,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Singles in pack'),
+                          validator: (v) {
+                            if (_packOf.text.trim().isEmpty) return null;
+                            final n = int.tryParse((v ?? '').trim());
+                            return n == null || n < 2 || n > 1000 ? '2 or more' : null;
+                          },
+                        ),
+                      ),
+                    ]),
+                  ],
                   SwitchListTile(
                     key: const Key('edit-age-restricted'),
                     contentPadding: EdgeInsets.zero,

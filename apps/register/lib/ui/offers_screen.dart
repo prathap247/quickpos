@@ -54,7 +54,9 @@ class _OffersScreenState extends State<OffersScreen> {
         membersOnly: o.membersOnly,
         startsAt: o.startsAt,
         endsAt: o.endsAt,
-        active: false));
+        active: false,
+        buyQuantity: o.buyQuantity,
+        productIds: o.productIds));
     s.sync?.nudge();
     await _load();
   }
@@ -87,7 +89,9 @@ class _OffersScreenState extends State<OffersScreen> {
                 return ListTile(
                   key: Key('offer-${o.id}'),
                   leading: Icon(o.membersOnly ? Icons.card_membership : Icons.local_offer_outlined),
-                  title: Text(p?.name ?? 'Product no longer sold'),
+                  title: Text(o.isMultiBuy
+                      ? 'Any ${o.buyQuantity} of ${o.dealProducts.length} product${o.dealProducts.length == 1 ? '' : 's'}'
+                      : p?.name ?? 'Product no longer sold'),
                   subtitle: Text([
                     o.label,
                     if (o.membersOnly) 'Members only',
@@ -96,8 +100,9 @@ class _OffersScreenState extends State<OffersScreen> {
                   ].join(' · ')),
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                     Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
-                      Text(formatCents(o.priceCents), style: Theme.of(context).textTheme.titleMedium),
-                      if (p != null)
+                      Text('${o.isMultiBuy ? '${o.buyQuantity} for ' : ''}${formatCents(o.priceCents)}',
+                          style: Theme.of(context).textTheme.titleMedium),
+                      if (p != null && !o.isMultiBuy)
                         Text('was ${formatCents(p.priceCents)}', style: Theme.of(context).textTheme.bodySmall),
                     ]),
                     IconButton(
@@ -106,7 +111,8 @@ class _OffersScreenState extends State<OffersScreen> {
                         onPressed: () => _end(o),
                         icon: const Icon(Icons.stop_circle_outlined)),
                   ]),
-                  onTap: () => _edit(o, p),
+                  // Multi-buy deals are made on the owner page.
+                  onTap: o.isMultiBuy ? null : () => _edit(o, p),
                 );
               },
             ),

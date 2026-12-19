@@ -512,5 +512,96 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(await changeEmail(pool, 'oscar@test.example', 'not an email'), 'invalid');
     assert.equal(await changeEmail(pool, 'oscar@test.example', 'o@test.example'), 'ok');
   });
+  test('weighed items, cartons, multi-buy deals, cost changes, labels and accounting export', async () => {
+    let r = await app.inject({
+      method: 'PUT', url: '/v1/products', headers: h,
+      payload: { products: [
+        { id: 'p-banana', name: 'Bananas', priceCents: 399, costCents: 200, soldByWeight: true, barcodes: ['00123'] },
+        { id: 'p-beer', name: 'Lager 375ml', priceCents: 400, costCents: 180, barcodes: ['9300000000019'], ageRestricted: true },
+        { id: 'p-beer24', name: 'Lager carton 24', priceCents: 6500, costCents: 4320, packOf: 'p-beer', packUnits: 24, barcodes: ['9300000000026'] },
+        { id: 'p-self', name: 'Loop', priceCents: 100, costCents: 50, packOf: 'p-self', packUnits: 2 },
+      ] },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+    const pulled = (await app.inject({ url: '/v1/products', headers: h })).json().products as Record<string, unknown>[];
+    const by = (id: string) => pulled.find((x) => x.id === id)!;
+    assert.deepEqual([by('p-banana').soldByWeight, by('p-beer24').packOf, by('p-beer24').packUnits], [true, 'p-beer', 24]);
+    assert.equal(by('p-self').packOf, null, 'a pack of itself is dropped');
+
+    // 0.452 kg of bananas and a carton: stock moves grams and singles.
+    await pool.query(`INSERT INTO stock_movements (store_id, product_id, quantity, reason) VALUES ('store-test', 'p-beer', 48, 'receive'), ('store-test', 'p-banana', 5000, 'receive')`);
+    r = await app.inject({
+      method: 'POST', url: '/v1/sync/sales', headers: h,
+      payload: { sales: [{
+        id: 's-weigh', registerId: 'r1', status: 'completed', createdAt: '2026-12-15T10:00:00+11:00', ageVerified: true,
+        lines: [
+          { id: 'l-w1', productId: 'p-banana', name: 'Bananas', quantity: 1, unitPriceCents: 180, shelfPriceCents: 180, costCents: 90, gstFree: true, weightGrams: 452, stockQuantity: 452 },
+          { id: 'l-w2', productId: 'p-beer24', name: 'Lager carton 24', quantity: 1, unitPriceCents: 6500, shelfPriceCents: 6500, costCents: 4320, gstFree: false, stockProductId: 'p-beer', stockQuantity: 24 },
+        ],
+        payments: [{ id: 'pay-w', tender: 'card', amountCents: 6680 }],
+      }] },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+    const levels = Object.fromEntries((await app.inject({ url: '/v1/stock', headers: h })).json().levels.map((l: { productId: string; onHand: number }) => [l.productId, l.onHand]));
+    assert.equal(levels['p-banana'], 5000 - 452);
+    assert.equal(levels['p-beer'], 48 - 24);
+    assert.equal(levels['p-beer24'], undefined, 'packs have no stock of their own');
+    const line = (await pool.query(`SELECT weight_grams FROM sale_lines WHERE id = 'l-w1'`)).rows[0];
+    assert.equal(line.weight_grams, 452);
+
+    // Multi-buy from a till: floored at the cheapest set's cost.
+    r = await app.inject({
+      method: 'PUT', url: '/v1/offers', headers: h,
+      payload: { offers: [{ id: 'o-2for', productId: 'p-beer', productIds: ['p-beer', 'p-cola'], buyQuantity: 2, priceCents: 100, label: '2 for $1' }] },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+    const deal = (await app.inject({ url: '/v1/offers', headers: h })).json().offers.find((x: { id: string }) => x.id === 'o-2for');
+    assert.deepEqual([deal.buyQuantity, [...deal.productIds].sort(), deal.priceCents], [2, ['p-beer', 'p-cola'], 2 * 176]);
+
+    // Owner page.
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'owner@test.example', password: 'correct horse 1' }) });
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    const post = (url: string, o: Record<string, string>) =>
+      app.inject({ method: 'POST', url, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, payload: enc(o) });
+
+    r = await post('/owner/offers/multibuy', { buy: '6', price: '20.00', label: 'Any 6 for $20', products: 'Lager 375ml\n9300675024235' });
+    assert.equal(r.statusCode, 303, r.body);
+    r = await post('/owner/offers/multibuy', { buy: '2', price: '5', products: 'No such thing' });
+    assert.match(r.body, /Nothing found for &#34;No such thing&#34;/);
+    r = await app.inject({ url: '/owner/offers', headers: { cookie } });
+    assert.match(r.body, /6 for \$20.00/);
+
+    r = await post('/owner/products', { name: 'Lager carton 6', packOf: 'Lager 375ml', packUnits: '6', price: '20', cost: '10.80', active: '1' });
+    assert.equal(r.statusCode, 303, r.body);
+    assert.equal((await pool.query(`SELECT pack_units FROM products WHERE name = 'Lager carton 6'`)).rows[0].pack_units, 6);
+    r = await post('/owner/products', { name: 'Bad pack', packOf: 'Nope', packUnits: '6', price: '20', cost: '10', active: '1' });
+    assert.match(r.body, /No single product/);
+
+    // A cost rise shows with a price that keeps the old margin.
+    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ id: 'p-beer', name: 'Lager 375ml', priceCents: 400, costCents: 200, barcodes: ['9300000000019'] }] } });
+    assert.equal(r.statusCode, 200);
+    r = await app.inject({ url: '/owner/products/costs', headers: { cookie } });
+    assert.match(r.body, /Lager 375ml/);
+    assert.match(r.body, /\$1.80 → \$2.00/);
+    assert.match(r.body, /<b>\$4.49<\/b>/, 'keeps 50.5% margin: 2.00 / (1 - .505) * 1.1 = 4.44, ends in 9');
+
+    r = await app.inject({ url: '/owner/labels?changed=0&q=Lager', headers: { cookie } });
+    assert.match(r.body, /class="label"/);
+    assert.match(r.body, /<svg class="bc"/);
+    assert.match(r.body, /Pack of 24/);
+
+    r = await app.inject({ url: '/owner/accounting?from=2026-12-15&to=2026-12-15&download=xero', headers: { cookie } });
+    assert.equal(r.statusCode, 200);
+    assert.match(String(r.headers['content-type']), /text\/csv/);
+    const rows = r.body.trim().split('\r\n').slice(1).map((x) => x.split(','));
+    assert.ok(rows.length >= 3, r.body);
+    assert.equal(rows.reduce((a, x) => a + Math.round(Number(x[5]) * 100), 0), 591, 'balances once Xero adds 10% GST to the 59.09 of sales');
+    r = await post('/owner/accounting', { sales: '41000', card: '1-1210' });
+    assert.equal(r.statusCode, 303);
+    r = await app.inject({ url: '/owner/accounting?from=2026-12-15&to=2026-12-15&download=journal', headers: { cookie } });
+    assert.match(r.body, /41000,Sales,,\d/);
+    assert.match(r.body, /1-1210,Card takings/);
+  });
 });
 

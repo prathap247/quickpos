@@ -82,6 +82,9 @@ void main() {
     await tester.enterText(find.byKey(const Key('entry-qty')), '12');
     await tester.enterText(find.byKey(const Key('entry-cost')), '1.70');
     await tap(tester, 'entry-save');
+    // The new cost asks whether to keep the price.
+    expect(find.byKey(const Key('cost-change')), findsOneWidget);
+    await tap(tester, 'cost-keep');
     expect(onHand(tester), '21');
     expect((await products.findByBarcode('9300675024235'))!.costCents, 170);
     expect(stock.moves.single.reason, StockReason.receive);

@@ -44,6 +44,8 @@ void main() {
     await tester.enterText(find.byKey(const Key('edit-price')), '3.30');
     await tester.pump();
     expect(find.text('Profit 50.0%'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('edit-save')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('edit-save')));
     await tester.pumpAndSettle();
 
@@ -63,6 +65,8 @@ void main() {
     await tester.enterText(find.byKey(const Key('edit-barcode')), '9300633603000');
     await tester.enterText(find.byKey(const Key('edit-name')), 'Other milk');
     await tester.enterText(find.byKey(const Key('edit-price')), '3');
+    await tester.ensureVisible(find.byKey(const Key('edit-save')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('edit-save')));
     await tester.pumpAndSettle();
     expect(find.textContaining('already belongs to "Full Cream Milk 2L"'), findsOneWidget);
@@ -110,6 +114,8 @@ void main() {
     expect(find.text('9399999999999'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('edit-name')), 'New Thing');
     await tester.enterText(find.byKey(const Key('edit-price')), '2.00');
+    await tester.ensureVisible(find.byKey(const Key('edit-save')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('edit-save')));
     await tester.pumpAndSettle();
     expect(find.text('New Thing'), findsWidgets);

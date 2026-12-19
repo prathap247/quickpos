@@ -14,6 +14,9 @@ class Product {
     this.updatedAt,
     this.reorderAt,
     this.ageRestricted = false,
+    this.soldByWeight = false,
+    this.packOfId,
+    this.packUnits,
   });
 
   final String id;
@@ -32,6 +35,21 @@ class Product {
   /// Alcohol and tobacco: the cashier confirms the customer is 18 or over.
   final bool ageRestricted;
 
+  /// Sold by weight: [priceCents], [costCents] and [memberPriceCents] are per
+  /// kg and stock is counted in grams.
+  final bool soldByWeight;
+
+  /// A pack (carton, six-pack) of another product: selling one takes
+  /// [packUnits] of [packOfId] out of stock.
+  final String? packOfId;
+  final int? packUnits;
+
+  bool get isPack => packOfId != null && (packUnits ?? 0) >= 2;
+
+  /// The product whose stock this one moves, and how many per item sold.
+  String get stockProductId => isPack ? packOfId! : id;
+  int get stockUnitsEach => isPack ? packUnits! : 1;
+
   /// Shape of PUT /v1/products (apps/api/src/routes/products.ts).
   Map<String, Object?> toSyncJson() => {
         'id': id,
@@ -45,6 +63,9 @@ class Product {
         'active': true,
         'reorderAt': reorderAt,
         'ageRestricted': ageRestricted,
+        'soldByWeight': soldByWeight,
+        'packOf': isPack ? packOfId : null,
+        'packUnits': isPack ? packUnits : null,
       };
 
   /// A product from GET /v1/products.
@@ -60,6 +81,9 @@ class Product {
         updatedAt: j['updatedAt'] == null ? null : DateTime.parse(j['updatedAt'] as String),
         reorderAt: j['reorderAt'] as int?,
         ageRestricted: j['ageRestricted'] as bool? ?? false,
+        soldByWeight: j['soldByWeight'] as bool? ?? false,
+        packOfId: j['packOf'] as String?,
+        packUnits: j['packUnits'] as int?,
       );
 
   Product copyWith({
@@ -71,6 +95,8 @@ class Product {
     String? category,
     int? Function()? reorderAt,
     bool? ageRestricted,
+    bool? soldByWeight,
+    (String?, int?)? pack,
   }) =>
       Product(
         id: id,
@@ -84,5 +110,8 @@ class Product {
         updatedAt: updatedAt,
         reorderAt: reorderAt == null ? this.reorderAt : reorderAt(),
         ageRestricted: ageRestricted ?? this.ageRestricted,
+        soldByWeight: soldByWeight ?? this.soldByWeight,
+        packOfId: pack == null ? packOfId : pack.$1,
+        packUnits: pack == null ? packUnits : pack.$2,
       );
 }

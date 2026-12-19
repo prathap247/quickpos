@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:image/image.dart' as img;
 
+import '../domain/scale_barcode.dart';
 import '../domain/store.dart';
 import '../hardware/hardware.dart';
 import '../services.dart';
@@ -55,6 +56,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
   String? _message;
   bool _busy = false;
   int _lockMinutes = 5;
+  ScaleLabelValue _scale = ScaleLabelValue.price;
   late CardMachineMode? _card = switch (s.hardware.terminal) { SwitchableTerminal t => t.mode, _ => null };
 
   @override
@@ -62,6 +64,9 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     super.initState();
     autoLockMinutes(s).then((m) {
       if (mounted) setState(() => _lockMinutes = m);
+    });
+    s.settings.get('scale_label').then((v) {
+      if (mounted) setState(() => _scale = ScaleLabelValue.parse(v));
     });
   }
 
@@ -107,6 +112,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     s.store = _store;
     await s.settings.saveStore(_store);
     await s.settings.set('auto_lock_minutes', '$_lockMinutes');
+    await s.settings.set('scale_label', _scale.name);
     final term = s.hardware.terminal;
     if (term is SwitchableTerminal && _card != null) {
       term.mode = _card!;
@@ -206,6 +212,18 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
             ),
             const SizedBox(height: 4),
             Text('The sale and shift stay open; the cashier logs back in with their PIN.', style: t.bodySmall),
+            const Divider(height: 40),
+            Text('Scale labels carry', style: t.titleMedium),
+            const SizedBox(height: 8),
+            SegmentedButton<ScaleLabelValue>(
+              key: const Key('scale-label'),
+              segments: [for (final v in ScaleLabelValue.values) ButtonSegment(value: v, label: Text(v.label))],
+              selected: {_scale},
+              onSelectionChanged: (v) => setState(() => _scale = v.first),
+            ),
+            const SizedBox(height: 4),
+            Text('For deli and produce labels that start with 2 (2F IIIII VVVVV C). Add the item code as a barcode on a product sold by weight.',
+                style: t.bodySmall),
             if (_card != null) ...[
               const Divider(height: 40),
               Text('Card machine', style: t.titleMedium),

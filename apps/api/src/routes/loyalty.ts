@@ -27,6 +27,9 @@ export const OfferInput = z.object({
   startsAt: when.nullish(),
   endsAt: when.nullish(),
   active: z.boolean().default(true),
+  /** Multi-buy: this many items, in any mix of [productIds], for priceCents. 1 = a plain offer. */
+  buyQuantity: int.min(1).max(99).default(1),
+  productIds: z.array(id).max(200).default([]),
 });
 export type OfferInput = z.infer<typeof OfferInput>;
 
@@ -78,23 +81,27 @@ export async function saveMember(client: pg.PoolClient, store: string, m: Member
  * cost to cost. Returns an error or null.
  */
 export async function saveOffer(client: pg.PoolClient, store: string, o: OfferInput): Promise<string | null> {
+  const ids = [...new Set([o.productId, ...(o.buyQuantity > 1 ? o.productIds : [])])];
   const p = await client.query<{ cost_cents: string; gst_free: boolean }>(
-    'SELECT cost_cents, gst_free FROM products WHERE id = $1 AND store_id = $2',
-    [o.productId, store],
+    'SELECT cost_cents, gst_free FROM products WHERE id = ANY($1) AND store_id = $2',
+    [ids, store],
   );
-  if (!p.rows[0]) return `product ${o.productId} is not in this store yet`;
+  if (p.rows.length !== ids.length) return `a product on offer ${o.id} is not in this store yet`;
   const owner = await client.query<{ store_id: string }>('SELECT store_id FROM offers WHERE id = $1', [o.id]);
   if (owner.rows[0] && owner.rows[0].store_id !== store) return `offer ${o.id} belongs to another store`;
   if (o.startsAt && o.endsAt && o.endsAt <= o.startsAt) return 'the offer must end after it starts';
-  const floor = costFloorCents(Number(p.rows[0].cost_cents), p.rows[0].gst_free);
+  // A multi-buy is floored at the cheapest set; the till also floors each set it sells.
+  const floor = o.buyQuantity * Math.min(...p.rows.map((r) => costFloorCents(Number(r.cost_cents), r.gst_free)));
   await client.query(
-    `INSERT INTO offers (id, store_id, product_id, price_cents, label, members_only, starts_at, ends_at, active, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, clock_timestamp())
+    `INSERT INTO offers (id, store_id, product_id, price_cents, label, members_only, starts_at, ends_at, active,
+                         buy_quantity, product_ids, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, clock_timestamp())
      ON CONFLICT (id) DO UPDATE SET product_id = EXCLUDED.product_id, price_cents = EXCLUDED.price_cents,
        label = EXCLUDED.label, members_only = EXCLUDED.members_only, starts_at = EXCLUDED.starts_at,
-       ends_at = EXCLUDED.ends_at, active = EXCLUDED.active, updated_at = clock_timestamp()`,
+       ends_at = EXCLUDED.ends_at, active = EXCLUDED.active, buy_quantity = EXCLUDED.buy_quantity,
+       product_ids = EXCLUDED.product_ids, updated_at = clock_timestamp()`,
     [o.id, store, o.productId, Math.max(o.priceCents, floor), o.label, o.membersOnly, o.startsAt ?? null,
-     o.endsAt ?? null, o.active],
+     o.endsAt ?? null, o.active, o.buyQuantity, o.buyQuantity > 1 ? ids : []],
   );
   return null;
 }
@@ -160,6 +167,8 @@ export const loyaltyRoutes =
           email: r.email,
           cardCode: r.card_code,
           active: r.active,
+          buyQuantity: r.buy_quantity,
+          productIds: r.product_ids,
           updatedAt: r.updated_at.toISOString(),
         })),
         cursor: rows.at(-1)?.cursor ?? q.data.since ?? null,
@@ -193,6 +202,8 @@ export const loyaltyRoutes =
           startsAt: r.starts_at?.toISOString() ?? null,
           endsAt: r.ends_at?.toISOString() ?? null,
           active: r.active,
+          buyQuantity: r.buy_quantity,
+          productIds: r.product_ids,
           updatedAt: r.updated_at.toISOString(),
         })),
         cursor: rows.at(-1)?.cursor ?? q.data.since ?? null,

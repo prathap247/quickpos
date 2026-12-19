@@ -78,3 +78,13 @@ int? parseDollars(String text) {
   final frac = (m.group(2) ?? '').padRight(2, '0');
   return whole * 100 + int.parse(frac);
 }
+
+/// The sell price (including GST unless [gstFree]) that keeps [marginBp] at
+/// [costCents], rounded up to end in 9 cents (3.42 becomes 3.49). Null for
+/// a margin of 100% or more. Matches the owner page's suggestion.
+int? priceForMargin({required int costCents, required int marginBp, required bool gstFree}) {
+  if (marginBp >= 10000) return null;
+  final ex = (costCents * 10000 + (10000 - marginBp) - 1) ~/ (10000 - marginBp);
+  final incl = gstFree ? ex : (ex * 11 + 9) ~/ 10;
+  return (incl + 10) ~/ 10 * 10 - 1;
+}

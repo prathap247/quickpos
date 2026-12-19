@@ -6,6 +6,7 @@ import { hashKey, verifyPassword } from '../auth/crypto.js';
 import { DUMMY_HASH, LoginLimiter } from '../auth/routes.js';
 import { backOfficeRoutes } from './backoffice.js';
 import { esc, money, page } from './html.js';
+import { shopRoutes } from './shop.js';
 import { orderRoutes } from './orders.js';
 import { reportRoutes } from './reports.js';
 
@@ -179,6 +180,7 @@ export const ownerRoutes =
     app.register(backOfficeRoutes(pool));
     app.register(reportRoutes(pool));
     app.register(orderRoutes(pool));
+    app.register(shopRoutes(pool));
 
     app.post('/owner/devices/:id/block', async (req, reply) => {
       const o = await owner(req);
@@ -214,6 +216,9 @@ const REASON: Record<string, string> = { receive: 'Delivery', adjust: 'Adjustmen
 
 export type StockFilter = 'all' | 'low' | 'out';
 
+/** A stock quantity: units, or grams shown as kg for weighed products. */
+export const qtyText = (n: number, kg: boolean) => (kg ? `${(n / 1000).toFixed(3)} kg` : String(n));
+
 /**
  * Stock on hand for every active product (lowest first), what is running low
  * (at or below the product's alert level, or the store default) and out, and
@@ -222,27 +227,31 @@ export type StockFilter = 'all' | 'low' | 'out';
 async function stockPage(pool: pg.Pool, o: Owner, q: string, show: StockFilter, saved = false): Promise<string> {
   const def = (await pool.query<{ d: number }>(`SELECT low_stock_default AS d FROM stores WHERE id = $1`, [o.storeId])).rows[0]?.d ?? 5;
   const [levels, moves] = await Promise.all([
-    pool.query<{ name: string; category: string | null; cost_cents: string; on_hand: string; alert_at: number }>(
-      `SELECT p.name, p.category, p.cost_cents, coalesce(sum(m.quantity), 0) AS on_hand,
+    pool.query<{ name: string; category: string | null; cost_cents: string; on_hand: string; alert_at: number; kg: boolean }>(
+      `SELECT p.name, p.category, p.cost_cents, coalesce(sum(m.quantity), 0) AS on_hand, p.sold_by_weight AS kg,
               coalesce(p.reorder_at, $3) AS alert_at
          FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id AND m.store_id = p.store_id
-        WHERE p.store_id = $1 AND p.active AND ($2 = '' OR p.name ILIKE '%' || $2 || '%')
+        WHERE p.store_id = $1 AND p.active AND p.pack_of IS NULL AND ($2 = '' OR p.name ILIKE '%' || $2 || '%')
         GROUP BY p.id ORDER BY on_hand, p.name LIMIT 2000`,
       [o.storeId, q.replace(/[\\%_]/g, (c) => '\\' + c), def],
     ),
-    pool.query<{ at: string; name: string; quantity: number; reason: string; note: string | null; staff_name: string | null }>(
-      `SELECT to_char(m.created_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS at, p.name, m.quantity, m.reason, m.note, m.staff_name
+    pool.query<{ at: string; name: string; quantity: number; reason: string; note: string | null; staff_name: string | null; kg: boolean }>(
+      `SELECT to_char(m.created_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS at, p.name, m.quantity, m.reason, m.note, m.staff_name,
+              p.sold_by_weight AS kg
          FROM stock_movements m JOIN products p ON p.id = m.product_id
         WHERE m.store_id = $1 AND m.reason IN ('receive', 'adjust', 'stocktake')
         ORDER BY m.created_at DESC LIMIT 50`,
       [o.storeId, o.tz],
     ),
   ]);
-  const state = (r: { on_hand: string; alert_at: number }) => {
+  // Weighed products count grams; their alert level and cost are per kg.
+  const state = (r: { on_hand: string; alert_at: number; kg: boolean }) => {
     const n = Number(r.on_hand);
-    return n <= 0 ? 'out' : n <= r.alert_at ? 'low' : 'ok';
+    return n <= 0 ? 'out' : n <= r.alert_at * (r.kg ? 1000 : 1) ? 'low' : 'ok';
   };
-  const value = levels.rows.reduce((a, r) => a + Math.max(0, Number(r.on_hand)) * Number(r.cost_cents), 0);
+  const worth = (r: { on_hand: string; cost_cents: string; kg: boolean }) =>
+    Math.round((Math.max(0, Number(r.on_hand)) * Number(r.cost_cents)) / (r.kg ? 1000 : 1));
+  const value = levels.rows.reduce((a, r) => a + worth(r), 0);
   const out = levels.rows.filter((r) => state(r) === 'out').length;
   const low = levels.rows.filter((r) => state(r) === 'low').length;
   const shown = show === 'all' ? levels.rows : levels.rows.filter((r) => state(r) === show);
@@ -252,14 +261,14 @@ async function stockPage(pool: pg.Pool, o: Owner, q: string, show: StockFilter, 
       const st = state(r);
       const tag = st === 'out' ? ' <span class="tag refund">Out</span>' : st === 'low' ? ' <span class="tag low">Low</span>' : '';
       return `<tr><td>${esc(r.name)}${r.category ? ` <span class="mute">· ${esc(r.category)}</span>` : ''}${tag}</td>
-        <td class="n ${st === 'out' ? 'bad' : st === 'low' ? 'warn' : ''}">${esc(n)}</td>
-        <td class="n">${money(r.cost_cents)}</td><td class="n">${money(Math.max(0, n) * Number(r.cost_cents))}</td></tr>`;
+        <td class="n ${st === 'out' ? 'bad' : st === 'low' ? 'warn' : ''}">${esc(qtyText(n, r.kg))}</td>
+        <td class="n">${money(r.cost_cents)}${r.kg ? '/kg' : ''}</td><td class="n">${money(worth(r))}</td></tr>`;
     })
     .join('');
   const moveRows = moves.rows
     .map(
       (m) => `<tr><td>${esc(m.at)}</td><td>${esc(m.name)}</td><td>${esc(REASON[m.reason] ?? m.reason)}${m.note ? ` <span class="mute">· ${esc(m.note)}</span>` : ''}</td>
-        <td>${esc(m.staff_name ?? '')}</td><td class="n ${m.quantity < 0 ? 'bad' : ''}">${m.quantity > 0 ? '+' : ''}${esc(m.quantity)}</td></tr>`,
+        <td>${esc(m.staff_name ?? '')}</td><td class="n ${m.quantity < 0 ? 'bad' : ''}">${m.quantity > 0 ? '+' : ''}${esc(qtyText(m.quantity, m.kg))}</td></tr>`,
     )
     .join('');
   const link = (f: StockFilter) => `/owner/stock?show=${f}${q ? `&amp;q=${encodeURIComponent(q)}` : ''}`;
