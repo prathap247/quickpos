@@ -64,6 +64,7 @@ class SaleLineRecord {
     required this.costCents,
     required this.gstFree,
     this.originalLineId,
+    this.priceNote,
   });
 
   factory SaleLineRecord.fromBasket(String id, BasketLine l) => SaleLineRecord(
@@ -75,6 +76,7 @@ class SaleLineRecord {
         shelfPriceCents: l.shelfPriceCents,
         costCents: l.costCents,
         gstFree: l.gstFree,
+        priceNote: l.priceOverridden ? null : l.priceNote,
       );
 
   final String id;
@@ -88,6 +90,9 @@ class SaleLineRecord {
 
   /// On a refund line: the line of the original sale being returned.
   final String? originalLineId;
+
+  /// Why it sold below the shelf price: "Member price" or an offer label.
+  final String? priceNote;
 
   int get totalCents => unitPriceCents * quantity;
 }
@@ -111,9 +116,19 @@ class CompletedSale {
     this.status = SaleStatus.completed,
     this.originalSaleId,
     this.approvedBy,
+    this.memberId,
+    this.memberName,
+    this.ageVerified = false,
   });
 
   final String id;
+
+  /// The member on the sale, if any.
+  final String? memberId;
+  final String? memberName;
+
+  /// The cashier confirmed 18+ for alcohol or tobacco on this sale.
+  final bool ageVerified;
 
   /// Short receipt number, counting up per register.
   final int number;
@@ -147,6 +162,8 @@ class CompletedSale {
         'status': status.name,
         if (originalSaleId != null) 'originalSaleId': originalSaleId,
         if (approvedBy != null) 'approvedBy': approvedBy,
+        if (memberId != null) 'memberId': memberId,
+        if (ageVerified) 'ageVerified': true,
         'createdAt': _isoWithOffset(createdAt),
         'roundingCents': roundingCents,
         'lines': [
@@ -161,6 +178,7 @@ class CompletedSale {
               'costCents': l.costCents,
               'gstFree': l.gstFree,
               if (l.originalLineId != null) 'originalLineId': l.originalLineId,
+              if (l.priceNote != null) 'priceNote': l.priceNote,
             }
         ],
         'payments': [

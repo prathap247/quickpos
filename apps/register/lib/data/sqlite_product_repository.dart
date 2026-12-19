@@ -28,6 +28,7 @@ class SqliteProductRepository implements ProductRepository {
             .toList(),
         updatedAt: DateTime.tryParse(r['updated_at'] as String),
         reorderAt: r['reorder_at'] as int?,
+        ageRestricted: (r['age_restricted'] as int? ?? 0) == 1,
       );
 
   @override
@@ -90,20 +91,21 @@ class SqliteProductRepository implements ProductRepository {
       for (final p in products) {
         batch.rawInsert(
           '''INSERT INTO products (id, name, price_cents, cost_cents,
-               member_price_cents, gst_free, category, active, updated_at, reorder_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+               member_price_cents, gst_free, category, active, updated_at, reorder_at, age_restricted)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name,
                price_cents = excluded.price_cents,
                cost_cents = excluded.cost_cents,
                member_price_cents = excluded.member_price_cents,
                gst_free = excluded.gst_free, category = excluded.category,
                active = 1, updated_at = excluded.updated_at,
-               reorder_at = excluded.reorder_at''',
+               reorder_at = excluded.reorder_at, age_restricted = excluded.age_restricted''',
           [
             p.id, p.name, p.priceCents, p.costCents, p.memberPriceCents,
             p.gstFree ? 1 : 0, p.category,
             (p.updatedAt ?? DateTime.now()).toUtc().toIso8601String(),
             p.reorderAt,
+            p.ageRestricted ? 1 : 0,
           ],
         );
         batch.delete('barcodes', where: 'product_id = ?', whereArgs: [p.id]);

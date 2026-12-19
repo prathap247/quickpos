@@ -14,7 +14,7 @@ const demoCatalogue = <Product>[
   Product(id: 'p-coffee-200', name: 'Instant Coffee 200g', barcodes: ['9300605000200'], priceCents: 1400, costCents: 900, gstFree: true, category: 'Pantry'),
   Product(id: 'p-detergent-1l', name: 'Dishwashing Liquid 1L', barcodes: ['9300701000100'], priceCents: 450, costCents: 230, category: 'Household'),
   Product(id: 'p-toilet-12', name: 'Toilet Paper 12 Rolls', barcodes: ['9310000012120'], priceCents: 990, costCents: 610, category: 'Household'),
-  Product(id: 'p-beer-6pk', name: 'Lager 6 x 375ml', barcodes: ['9300830006375'], priceCents: 2499, costCents: 1700, category: 'Liquor'),
-  Product(id: 'p-wine-red', name: 'Shiraz 750ml', barcodes: ['9300727750001'], priceCents: 1800, costCents: 1050, category: 'Liquor'),
+  Product(id: 'p-beer-6pk', name: 'Lager 6 x 375ml', barcodes: ['9300830006375'], priceCents: 2499, costCents: 1700, category: 'Liquor', ageRestricted: true),
+  Product(id: 'p-wine-red', name: 'Shiraz 750ml', barcodes: ['9300727750001'], priceCents: 1800, costCents: 1050, category: 'Liquor', ageRestricted: true),
   Product(id: 'p-ice-5kg', name: 'Party Ice 5kg', barcodes: ['9300000500005'], priceCents: 600, costCents: 250, category: 'Frozen'),
 ];

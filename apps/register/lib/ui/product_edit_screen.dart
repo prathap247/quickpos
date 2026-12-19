@@ -32,6 +32,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       text: p?.memberPriceCents == null ? '' : _plain(p!.memberPriceCents!));
   late final _reorder = TextEditingController(text: p?.reorderAt?.toString() ?? '');
   late bool _gstFree = p?.gstFree ?? false;
+  late bool _ageRestricted = p?.ageRestricted ?? false;
   bool _saving = false;
   String? _barcodeError;
 
@@ -76,6 +77,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       gstFree: _gstFree,
       category: _category.text.trim().isEmpty ? null : _category.text.trim(),
       reorderAt: int.tryParse(_reorder.text.trim()),
+      ageRestricted: _ageRestricted,
     );
     await widget.repo.upsertAll([product]);
     if (mounted) Navigator.of(context).pop(product);
@@ -186,6 +188,14 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
                     subtitle: const Text('Basic food such as fresh fruit, bread and milk'),
                     value: _gstFree,
                     onChanged: (v) => setState(() => _gstFree = v),
+                  ),
+                  SwitchListTile(
+                    key: const Key('edit-age-restricted'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('18+ only'),
+                    subtitle: const Text('Alcohol and tobacco: the till asks the cashier to check age'),
+                    value: _ageRestricted,
+                    onChanged: (v) => setState(() => _ageRestricted = v),
                   ),
                   const SizedBox(height: 8),
                   Text(
