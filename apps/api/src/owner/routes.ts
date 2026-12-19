@@ -201,9 +201,9 @@ export type StockFilter = 'all' | 'low' | 'out';
 async function stockPage(pool: pg.Pool, o: Owner, q: string, show: StockFilter, saved = false): Promise<string> {
   const def = (await pool.query<{ d: number }>(`SELECT low_stock_default AS d FROM stores WHERE id = $1`, [o.storeId])).rows[0]?.d ?? 5;
   const [levels, moves] = await Promise.all([
-    pool.query<{ name: string; category: string | null; cost_cents: string; on_hand: string; alert_at: number; own_alert: boolean }>(
+    pool.query<{ name: string; category: string | null; cost_cents: string; on_hand: string; alert_at: number }>(
       `SELECT p.name, p.category, p.cost_cents, coalesce(sum(m.quantity), 0) AS on_hand,
-              coalesce(p.reorder_at, $3) AS alert_at, p.reorder_at IS NOT NULL AS own_alert
+              coalesce(p.reorder_at, $3) AS alert_at
          FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id AND m.store_id = p.store_id
         WHERE p.store_id = $1 AND p.active AND ($2 = '' OR p.name ILIKE '%' || $2 || '%')
         GROUP BY p.id ORDER BY on_hand, p.name LIMIT 2000`,
@@ -232,7 +232,6 @@ async function stockPage(pool: pg.Pool, o: Owner, q: string, show: StockFilter, 
       const tag = st === 'out' ? ' <span class="tag refund">Out</span>' : st === 'low' ? ' <span class="tag low">Low</span>' : '';
       return `<tr><td>${esc(r.name)}${r.category ? ` <span class="mute">· ${esc(r.category)}</span>` : ''}${tag}</td>
         <td class="n ${st === 'out' ? 'bad' : st === 'low' ? 'warn' : ''}">${esc(n)}</td>
-        <td class="n ${r.own_alert ? '' : 'mute'}">${esc(r.alert_at)}</td>
         <td class="n">${money(r.cost_cents)}</td><td class="n">${money(Math.max(0, n) * Number(r.cost_cents))}</td></tr>`;
     })
     .join('');
@@ -259,7 +258,7 @@ async function stockPage(pool: pg.Pool, o: Owner, q: string, show: StockFilter, 
         ${tileLink('all', String(levels.rows.length), q ? 'Products matching' : 'Products')}
       </div>
       <section class="card"><h2>${title}${show !== 'all' ? ` <a class="mute small" href="${link('all')}">Show all</a>` : ''}</h2>
-        ${shown.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">On hand</th><th class="n">Alert at</th><th class="n">Cost</th><th class="n">Value</th></tr>${rows}</table></div>` : `<p class="mute">${levels.rows.length ? 'Nothing here right now.' : 'No products yet. They arrive when a till syncs.'}</p>`}
+        ${shown.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">On hand</th><th class="n">Cost</th><th class="n">Value</th></tr>${rows}</table></div>` : `<p class="mute">${levels.rows.length ? 'Nothing here right now.' : 'No products yet. They arrive when a till syncs.'}</p>`}
       </section>
       <section class="card"><h2>Low stock alert</h2>
         <form method="post" action="/owner/settings/low-stock" class="row">
@@ -268,7 +267,7 @@ async function stockPage(pool: pg.Pool, o: Owner, q: string, show: StockFilter, 
           <span>or fewer</span> <button type="submit">Save</button>
           ${saved ? '<span class="ok" role="status">Saved</span>' : ''}
         </form>
-        <p class="mute">This is for every product. To give one product its own level, set "Low stock alert at" when editing it on a till; those show in black in the Alert at column.</p>
+        <p class="mute">This is for every product. To give one product its own level, set "Low stock alert at" when editing it on a till.</p>
       </section>
       <section class="card"><h2>Latest deliveries, adjustments and counts</h2>
         ${moves.rows.length ? `<div class="scroll"><table><tr><th>When</th><th>Product</th><th>Type</th><th>By</th><th class="n">Change</th></tr>${moveRows}</table></div>` : '<p class="mute">None yet. Use Stock on a till to receive a delivery or count stock.</p>'}

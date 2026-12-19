@@ -100,7 +100,7 @@ Inventory:
 - On hand = the server's level for the whole store (`GET /v1/stock`, pulled after each sync) + this till's moves the server has not counted yet. Deliveries, adjustments and counts go to `POST /v1/sync/stock`.
 - When a till connects to a store with no products yet, it sends its catalogue first, so sales and stock count on the server.
 - **Running low**: each product can have its own "Low stock alert at" level (product edit screen); otherwise the store's default (5, changed on the owner page). The till shows "running low" / "out of stock".
-- Owner page: **Stock** tab with stock value at cost, Running low and Out of stock tiles (tap to filter), stock on hand (lowest first) with each product's alert level, the store's low stock setting, and the latest deliveries, adjustments and counts.
+- Owner page: **Stock** tab with stock value at cost, Running low and Out of stock tiles (tap to filter), stock on hand (lowest first), the store's low stock setting, and the latest deliveries, adjustments and counts.
 
 Not yet: store details from settings (a demo store is used); purchase orders.
 
