@@ -18,6 +18,11 @@ abstract class StaffRepository {
     return null;
   }
 
+  /// How many active staff use this PIN. More than one means a login
+  /// cannot tell them apart (older data, or two tills set up apart).
+  Future<int> countWithPin(String pin) async =>
+      (await all()).where((s) => s.active && s.checkPin(pin)).length;
+
   /// True if another active staff member already uses this PIN.
   Future<bool> pinTaken(String pin, {String? exceptId}) async {
     for (final s in await all()) {

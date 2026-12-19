@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /** Escapes text for HTML bodies and attribute values. */
 export function esc(v: unknown): string {
   return String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -144,3 +146,13 @@ export const plain = (cents: number | string | null | undefined) =>
 
 export const notice = (text: string | undefined, bad = false) =>
   text ? `<p class="notice${bad ? ' bad' : ''}" role="status">${esc(text)}</p>` : '';
+
+/**
+ * A new-record form carries its own id, so a double click or a resend of
+ * the same form saves one record, not two.
+ */
+export const fidField = () => `<input type="hidden" name="fid" value="${randomUUID()}">`;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The form's own id when it sent a valid one, else a new id. */
+export const formId = (f: { fid?: string }) => (f.fid && UUID.test(f.fid) ? f.fid : randomUUID());

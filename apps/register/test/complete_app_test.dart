@@ -228,6 +228,17 @@ void main() {
       expect((await svc.members.byCode('0499000111'))!.name, 'Alex Lee');
     });
 
+    testWidgets('a second member with the same email is refused', (tester) async {
+      final svc = await pump(tester);
+      await svc.members.save(const Member(id: 'm-x', name: 'Kim', email: 'kim@test.example'));
+      await tap(tester, 'basket-member');
+      await tap(tester, 'member-new');
+      await tester.enterText(find.byKey(const Key('member-name')), 'Kim Two');
+      await tester.enterText(find.byKey(const Key('member-email')), 'KIM@test.example');
+      await tap(tester, 'member-save');
+      expect(find.text('A member already has this email'), findsOneWidget);
+    });
+
     testWidgets('park and recall', (tester) async {
       final svc = await pump(tester);
       await tap(tester, 'product-p-milk-2l');

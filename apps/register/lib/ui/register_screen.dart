@@ -243,14 +243,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final seq = ++_searchSeq;
     final cat = _category;
     final all = cat == null ? null : await widget.services.products.search(q, limit: 5000);
-    final r = all == null ? await widget.services.products.search(q) : all.where((p) => p.category == cat).take(120).toList();
+    final r = all == null ? await widget.services.products.search(q) : all.where((p) => (p.category ?? '').trim().toLowerCase() == cat!.toLowerCase()).take(120).toList();
     if (mounted && seq == _searchSeq) setState(() => _results = r);
   }
 
   /// The category chips over the product grid.
   Future<void> _loadCategories() async {
     final all = await widget.services.products.search('', limit: 5000);
-    final cats = {for (final p in all) if ((p.category ?? '').trim().isNotEmpty) p.category!}.toList()..sort();
+    // "Dairy", "dairy " and "DAIRY" are one chip.
+    final byKey = <String, String>{};
+    for (final p in all) {
+      final c = (p.category ?? '').trim();
+      if (c.isNotEmpty) byKey.putIfAbsent(c.toLowerCase(), () => c);
+    }
+    final cats = byKey.values.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     if (mounted) setState(() => _categories = cats);
   }
 

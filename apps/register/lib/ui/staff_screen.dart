@@ -119,15 +119,25 @@ class _StaffDialogState extends State<_StaffDialog> {
     final pin = _pin.text.trim();
     final isNew = widget.existing == null;
     String? pinError;
-    if (pin.isNotEmpty || isNew) {
+    // Someone switched back on keeps their old PIN, which another person may
+    // have taken since: ask for a new one.
+    final reactivating = !isNew && !widget.existing!.active && _active;
+    if (reactivating && pin.isEmpty) pinError = 'Give them a new PIN to switch them back on';
+    if (pinError == null && (pin.isNotEmpty || isNew)) {
       if (!Staff.validPin(pin)) {
         pinError = 'Use exactly 4 digits';
       } else if (await widget.repo.pinTaken(pin, exceptId: widget.existing?.id)) {
         pinError = 'Someone else uses this PIN';
       }
     }
+    final sameName = name.isNotEmpty &&
+        (await widget.repo.all()).any((o) => o.active && o.id != widget.existing?.id && o.name.trim().toLowerCase() == name.toLowerCase());
     setState(() {
-      _nameError = name.isEmpty ? 'Enter a name' : null;
+      _nameError = name.isEmpty
+          ? 'Enter a name'
+          : sameName
+              ? 'Someone is already called $name. Add a surname or initial.'
+              : null;
       _pinError = pinError;
     });
     if (_nameError != null || _pinError != null || !mounted) return;

@@ -191,6 +191,16 @@ class _OfferDialogState extends State<OfferDialog> {
   }
   final _search = TextEditingController();
   List<Product> _results = const [];
+  List<Offer> _running = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    final now = widget.services.clock();
+    widget.services.offers.all().then((all) {
+      if (mounted) setState(() => _running = all.where((o) => o.id != widget.existing?.id && (o.endsAt == null || o.endsAt!.isAfter(now))).toList());
+    });
+  }
 
   @override
   void dispose() {
@@ -262,6 +272,16 @@ class _OfferDialogState extends State<OfferDialog> {
                   padding: const EdgeInsets.only(top: 6),
                   child: Text('Below cost: it will sell at ${formatCents(floor)}, the lowest price that covers cost.',
                       key: const Key('offer-floor'), style: t.bodySmall?.copyWith(color: lossColor)),
+                ),
+              for (final o in _running.where((o) => o.dealProducts.contains(p.id)))
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                      '${o.isMultiBuy ? 'A multi-buy' : 'Another offer'} on this product is already set '
+                      '(${o.isMultiBuy ? '${o.buyQuantity} for ' : ''}${formatCents(o.priceCents)}${o.membersOnly ? ', members' : ''}). '
+                      'The customer gets the lowest price, not both.',
+                      key: Key('offer-clash-${o.id}'),
+                      style: t.bodySmall?.copyWith(color: lowStockColor)),
                 ),
               if (notCheaper)
                 Padding(

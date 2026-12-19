@@ -73,6 +73,9 @@ class _ShiftGateState extends State<ShiftGate> {
   Future<String?> _onPin(String pin) async {
     final staff = await _svc.staff!.byPin(pin);
     if (staff == null) return 'PIN not recognised';
+    if (await _svc.staff!.countWithPin(pin) > 1) {
+      return 'Two staff share this PIN. Ask a manager to give one of them a new PIN.';
+    }
     final open = await _svc.shifts!.openOn(_svc.registerId);
     if (open == null) {
       setState(() {

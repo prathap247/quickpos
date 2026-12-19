@@ -96,6 +96,13 @@ class _MemberDialogState extends State<MemberDialog> {
     if (phone.isNotEmpty && await widget.repo.byCode(phone) != null) {
       return setState(() => _error = 'A member already has this phone number');
     }
+    final email = _email.text.trim();
+    if (email.isNotEmpty && !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      return setState(() => _error = 'That email looks wrong');
+    }
+    if (email.isNotEmpty && await widget.repo.byEmail(email) != null) {
+      return setState(() => _error = 'A member already has this email');
+    }
     final card = _card.text.trim();
     if (card.isNotEmpty && await widget.repo.byCode(card) != null) {
       return setState(() => _error = 'This card is already used');

@@ -281,6 +281,22 @@ void main() {
       final priya = (await s.staff.byPin('4455'))!;
       expect(priya.name, 'Priya');
       expect(priya.role, StaffRole.cashier);
+
+      // Two people with the same name are hard to tell apart in reports.
+      await tester.tap(find.byKey(const Key('add-staff')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('staff-name')), 'priya');
+      await tester.enterText(find.byKey(const Key('staff-pin')), '4466');
+      await tester.tap(find.byKey(const Key('staff-save')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Someone is already called priya'), findsOneWidget);
+    });
+
+    testWidgets('a PIN two staff share is refused at login', (tester) async {
+      final s = await pumpApp(tester);
+      await s.staff.save(Staff.withPin(id: 'twin', name: 'Twin', role: StaffRole.cashier, pin: '1111'));
+      await enterPin(tester, '1111');
+      expect(find.textContaining('Two staff share this PIN'), findsOneWidget);
     });
 
     testWidgets('cashiers have no Staff menu', (tester) async {
