@@ -170,6 +170,27 @@ void main() {
       expect(sales.sales.single.roundingCents, 0);
     });
 
+    testWidgets('standalone machine: cashier keys the amount and taps Approved', (tester) async {
+      final term = SwitchableTerminal(CardMachineMode.standalone);
+      final sales = await pumpRegister(tester, term);
+      await tap(tester, 'method-card');
+      await tap(tester, 'card-charge');
+      expect(tester.widget<Text>(find.byKey(const Key('standalone-amount'))).data, r'$5.80');
+      await tester.enterText(find.byKey(const Key('manual-auth')), '123456');
+      await tap(tester, 'standalone-approved');
+      final p = sales.sales.single.payments.single;
+      expect((p.tender, p.amountCents, p.reference, p.confirmedManually), (Tender.card, 580, '123456', false));
+    });
+
+    testWidgets('standalone machine declined: nothing is taken', (tester) async {
+      final sales = await pumpRegister(tester, SwitchableTerminal(CardMachineMode.standalone));
+      await tap(tester, 'method-card');
+      await tap(tester, 'card-charge');
+      await tap(tester, 'standalone-declined');
+      expect(sales.sales, isEmpty);
+      expect(find.byKey(const Key('method-card')), findsOneWidget);
+    });
+
     testWidgets('split: \$5 cash, rest on card', (tester) async {
       final sales = await pumpRegister(tester, SimulatedTerminal(auto: TerminalOutcome.approved, delay: Duration.zero));
       await tap(tester, 'tender-500');

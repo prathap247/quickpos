@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:image/image.dart' as img;
 
 import '../domain/store.dart';
+import '../hardware/hardware.dart';
 import '../services.dart';
 import 'import_screen.dart' show PickFile;
 
@@ -54,6 +55,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
   String? _message;
   bool _busy = false;
   int _lockMinutes = 5;
+  late CardMachineMode? _card = switch (s.hardware.terminal) { SwitchableTerminal t => t.mode, _ => null };
 
   @override
   void initState() {
@@ -105,6 +107,11 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     s.store = _store;
     await s.settings.saveStore(_store);
     await s.settings.set('auto_lock_minutes', '$_lockMinutes');
+    final term = s.hardware.terminal;
+    if (term is SwitchableTerminal && _card != null) {
+      term.mode = _card!;
+      await s.settings.set('card_machine', _card!.name);
+    }
     final np = s.networkPrinter;
     if (np != null) {
       np.settings = _printer;
@@ -199,6 +206,22 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
             ),
             const SizedBox(height: 4),
             Text('The sale and shift stay open; the cashier logs back in with their PIN.', style: t.bodySmall),
+            if (_card != null) ...[
+              const Divider(height: 40),
+              Text('Card machine', style: t.titleMedium),
+              RadioGroup<CardMachineMode>(
+                groupValue: _card,
+                onChanged: (v) => setState(() => _card = v),
+                child: Column(children: [
+                  for (final m in CardMachineMode.values)
+                    RadioListTile<CardMachineMode>(
+                        key: Key('card-mode-${m.name}'), contentPadding: EdgeInsets.zero, value: m, title: Text(m.label)),
+                ]),
+              ),
+              Text('Standalone works with any card machine: the cashier keys the amount on it and taps Approved. '
+                  'Connected machines (Linkly, Tyro, Square) will be added here.',
+                  style: t.bodySmall),
+            ],
             const Divider(height: 40),
             Text('Receipt printer', style: t.titleMedium),
             const SizedBox(height: 4),
