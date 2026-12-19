@@ -193,7 +193,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('exact-cash')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Next customer'));
+      await tester.tap(find.byKey(const Key('next-customer')));
       await tester.pumpAndSettle();
       expect(s.sales.sales.single.shiftId, shift.id);
 

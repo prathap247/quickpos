@@ -7,6 +7,10 @@ import '../domain/store.dart';
 /// else opens it when a sale with cash completes.
 const drawerOnPaySetting = 'drawer_open_on';
 
+/// Setting key: 'always' prints every receipt; anything else prints one
+/// only when the cashier taps Print receipt.
+const printReceiptsSetting = 'print_receipts';
+
 abstract class SettingsRepository {
   Future<String?> get(String key);
   Future<void> set(String key, String? value);

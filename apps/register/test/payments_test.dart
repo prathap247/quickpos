@@ -158,6 +158,16 @@ void main() {
   });
 
   group('payment screen', () {
+    testWidgets('one tap Card from the basket goes straight to the machine', (tester) async {
+      final sales = await pumpRegister(tester, SimulatedTerminal(auto: TerminalOutcome.approved, delay: Duration.zero));
+      Navigator.of(tester.element(find.byKey(const Key('exact-cash')))).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('quick-card')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('paid-final')), findsOneWidget);
+      expect(sales.sales.single.payments.single.tender, Tender.card);
+    });
+
     testWidgets('card approved on the machine', (tester) async {
       final sales = await pumpRegister(tester, SimulatedTerminal(auto: TerminalOutcome.approved, delay: Duration.zero));
       await tap(tester, 'method-card');

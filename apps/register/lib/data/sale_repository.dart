@@ -24,6 +24,24 @@ abstract class SaleRepository {
 
   /// Takings between two times (end-of-day settlement).
   Future<ShiftTotals> totalsBetween(DateTime from, DateTime to);
+
+  /// Quick keys: the products on the most sales since [since], made within
+  /// an hour either side of [hour] (local time), best first.
+  Future<List<String>> topProductIds({required DateTime since, required int hour, int limit = 12});
+}
+
+/// Ranks product ids by how many sales they were on.
+List<String> rankTop(Iterable<CompletedSale> sales, {required DateTime since, required int hour, int limit = 12}) {
+  final counts = <String, int>{};
+  for (final s in sales) {
+    if (s.isRefund || s.createdAt.isBefore(since)) continue;
+    if ((s.createdAt.toLocal().hour - hour).abs() > 1) continue;
+    for (final id in {for (final l in s.lines) l.productId}) {
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+  }
+  final ids = counts.keys.toList()..sort((a, b) => counts[b]!.compareTo(counts[a]!));
+  return ids.take(limit).toList();
 }
 
 /// Adds up sales and refunds by tender.
@@ -77,6 +95,10 @@ class MemorySaleRepository implements SaleRepository {
     sales.add(sale);
     outbox.add(sale.toSyncPayload());
   }
+
+  @override
+  Future<List<String>> topProductIds({required DateTime since, required int hour, int limit = 12}) async =>
+      rankTop(sales, since: since, hour: hour, limit: limit);
 
   @override
   Future<int> nextNumber() async =>

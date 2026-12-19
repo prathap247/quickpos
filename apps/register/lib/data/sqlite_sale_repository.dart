@@ -57,6 +57,19 @@ class SqliteSaleRepository implements SaleRepository {
       });
 
   @override
+  Future<List<String>> topProductIds({required DateTime since, required int hour, int limit = 12}) async {
+    final rows = await _db.rawQuery(
+      '''SELECT l.product_id AS id, COUNT(DISTINCT s.id) AS n
+           FROM sales s JOIN sale_lines l ON l.sale_id = s.id
+          WHERE s.status = 'completed' AND s.created_at >= ?
+            AND ABS(CAST(strftime('%H', s.created_at, 'localtime') AS INTEGER) - ?) <= 1
+          GROUP BY l.product_id ORDER BY n DESC, l.product_id LIMIT ?''',
+      [since.toUtc().toIso8601String(), hour, limit],
+    );
+    return [for (final r in rows) r['id'] as String];
+  }
+
+  @override
   Future<int> nextNumber() async {
     final r = await _db.rawQuery('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM sales');
     return r.first['n'] as int;

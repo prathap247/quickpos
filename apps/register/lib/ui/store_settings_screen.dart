@@ -59,6 +59,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
   int _lockMinutes = 5;
   ScaleLabelValue _scale = ScaleLabelValue.price;
   bool _drawerOnPay = false;
+  bool _printAll = false;
   late CardMachineMode? _card = switch (s.hardware.terminal) { SwitchableTerminal t => t.mode, _ => null };
 
   @override
@@ -72,6 +73,9 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     });
     s.settings.get(drawerOnPaySetting).then((v) {
       if (mounted) setState(() => _drawerOnPay = v == 'pay');
+    });
+    s.settings.get(printReceiptsSetting).then((v) {
+      if (mounted) setState(() => _printAll = v == 'always');
     });
   }
 
@@ -119,6 +123,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     await s.settings.set('auto_lock_minutes', '$_lockMinutes');
     await s.settings.set('scale_label', _scale.name);
     await s.settings.set(drawerOnPaySetting, _drawerOnPay ? 'pay' : 'complete');
+    await s.settings.set(printReceiptsSetting, _printAll ? 'always' : 'ask');
     final term = s.hardware.terminal;
     if (term is SwitchableTerminal && _card != null) {
       term.mode = _card!;
@@ -229,6 +234,22 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
             ),
             const SizedBox(height: 4),
             Text('For deli and produce labels that start with 2 (2F IIIII VVVVV C). Add the item code as a barcode on a product sold by weight.',
+                style: t.bodySmall),
+            const Divider(height: 40),
+            Text('Print receipts', style: t.titleMedium),
+            const SizedBox(height: 8),
+            SegmentedButton<bool>(
+              key: const Key('print-receipts'),
+              segments: const [
+                ButtonSegment(value: false, label: Text('Only when the customer asks')),
+                ButtonSegment(value: true, label: Text('Every sale')),
+              ],
+              selected: {_printAll},
+              onSelectionChanged: (v) => setState(() => _printAll = v.first),
+            ),
+            const SizedBox(height: 4),
+            Text('Skipping paper saves a few seconds on every sale. The cashier taps Print receipt when a customer wants one '
+                '(a customer can ask for a tax invoice for any sale).',
                 style: t.bodySmall),
             const Divider(height: 40),
             Text('Cash drawer opens', style: t.titleMedium),
