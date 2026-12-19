@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:excel/excel.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quickpos_register/domain/product.dart';
 import 'package:quickpos_register/data/demo_catalogue.dart';
 import 'package:quickpos_register/data/memory_product_repository.dart';
 import 'package:quickpos_register/import/product_import.dart';
@@ -106,5 +107,18 @@ void main() {
     expect(plan.rows[1].action, RowAction.create);
     expect(plan.rows[1].product!.costCents, 0);
     expect(plan.rows[2].action, RowAction.skip);
+  });
+
+  test('no barcode: matched by name, so the same file twice does not duplicate', () async {
+    final repo = MemoryProductRepository([
+      const Product(id: 'bananas', name: 'Bananas', priceCents: 399, costCents: 200, gstFree: true, soldByWeight: true, reorderAt: 5),
+    ]);
+    final table = readTable('x.csv', bytes('Name,Sell,Cost\nbananas ,4.29,2.10\nPears,3,1\npears,3,1\n'));
+    final plan = await importer(repo).plan(table, ColumnMapping.detect(table.first));
+    final b = plan.rows[0];
+    expect((b.action, b.product!.id, b.product!.priceCents), (RowAction.update, 'bananas', 429));
+    expect((b.product!.soldByWeight, b.product!.reorderAt), (true, 5), reason: 'an update keeps what the file has no column for');
+    expect(plan.rows[1].action, RowAction.create);
+    expect(plan.rows[2].errors.single, contains('already on line 3'));
   });
 }

@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { esc, money, notice, parseMoney, plain } from './html.js';
+import { esc, fidField, formId, money, notice, parseMoney, plain } from './html.js';
 import { guard, shell } from './backoffice.js';
 import type { Owner } from './routes.js';
 
@@ -40,7 +40,7 @@ export const orderRoutes =
         'Orders',
         `${notice(saved)}${notice(error, true)}
         <section class="card"><h2>Purchase orders</h2>
-          ${suppliers.rows.length ? `<form class="row" method="post" action="/owner/orders" style="margin-bottom:12px">
+          ${suppliers.rows.length ? `<form class="row" method="post" action="/owner/orders" style="margin-bottom:12px">${fidField()}
             <select name="supplierId" aria-label="Supplier">${supplierOptions}</select>
             <label class="check"><input type="checkbox" name="suggest" value="1" checked> Fill with products running low</label>
             <button type="submit">New order</button></form>` : '<p class="mute">Add a supplier first.</p>'}
@@ -50,7 +50,7 @@ export const orderRoutes =
         <section class="card"><h2>Suppliers</h2>
           ${suppliers.rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Contact</th><th class="n">Products</th></tr>
             ${suppliers.rows.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc([s.contact, s.phone, s.email].filter(Boolean).join(' · '))}</td><td class="n">${esc(s.products)}</td></tr>`).join('')}</table></div>` : ''}
-          <form method="post" action="/owner/suppliers" style="margin-top:12px"><div class="fields">
+          <form method="post" action="/owner/suppliers" style="margin-top:12px">${fidField()}<div class="fields">
             <label>Supplier name<input name="name" required maxlength="100"></label>
             <label>Contact person<input name="contact" maxlength="100"></label>
             <label>Phone<input name="phone" type="tel" maxlength="30"></label>
@@ -73,9 +73,12 @@ export const orderRoutes =
       const f = (req.body ?? {}) as Form;
       const name = (f.name ?? '').trim().slice(0, 100);
       if (!name) return listPage(o, undefined, 'Enter the supplier name.');
+      const id = formId(f);
+      const same = await pool.query(`SELECT 1 FROM suppliers WHERE store_id = $1 AND lower(trim(name)) = lower($2) AND id <> $3`, [o.storeId, name, id]);
+      if (same.rowCount) return listPage(o, undefined, `There is already a supplier called ${name}.`);
       const t = (v?: string) => (v ?? '').trim().slice(0, 200) || null;
-      await pool.query(`INSERT INTO suppliers (id, store_id, name, contact, phone, email) VALUES ($1,$2,$3,$4,$5,$6)`, [
-        randomUUID(), o.storeId, name, t(f.contact), t(f.phone), t(f.email),
+      await pool.query(`INSERT INTO suppliers (id, store_id, name, contact, phone, email) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`, [
+        id, o.storeId, name, t(f.contact), t(f.phone), t(f.email),
       ]);
       return reply.redirect(`/owner/orders?saved=${encodeURIComponent(`Added ${name}`)}`, 303);
     });
@@ -87,17 +90,23 @@ export const orderRoutes =
       const f = (req.body ?? {}) as Form;
       const s = await pool.query(`SELECT 1 FROM suppliers WHERE id = $1 AND store_id = $2`, [f.supplierId, o.storeId]);
       if (!s.rowCount) return listPage(o, undefined, 'Choose a supplier.');
-      const id = randomUUID();
+      const id = formId(f);
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
         // Lock the store row so two new orders never take the same number.
         await client.query(`SELECT 1 FROM stores WHERE id = $1 FOR UPDATE`, [o.storeId]);
-        await client.query(
+        const made = await client.query(
           `INSERT INTO purchase_orders (id, store_id, supplier_id, number, status)
-           VALUES ($1, $2, $3, (SELECT coalesce(max(number), 0) + 1 FROM purchase_orders WHERE store_id = $2), 'draft')`,
+           VALUES ($1, $2, $3, (SELECT coalesce(max(number), 0) + 1 FROM purchase_orders WHERE store_id = $2), 'draft')
+           ON CONFLICT (id) DO NOTHING`,
           [id, o.storeId, f.supplierId],
         );
+        // The same form sent twice: the order already exists, open it.
+        if (!made.rowCount) {
+          await client.query('ROLLBACK');
+          return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
+        }
         if (f.suggest === '1') {
           // Order enough to get back to twice the alert level (at least 1).
           await client.query(
@@ -119,7 +128,7 @@ export const orderRoutes =
       } finally {
         client.release();
       }
-      return reply.redirect(`/owner/orders/${id}`, 303);
+      return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
     });
 
     async function orderPage(o: Owner, id: string, saved?: string, error?: string) {
@@ -217,7 +226,7 @@ export const orderRoutes =
          ON CONFLICT (order_id, product_id) DO UPDATE SET quantity = purchase_order_lines.quantity + EXCLUDED.quantity, unit_cost_cents = EXCLUDED.unit_cost_cents`,
         [id, p.rows[0]!.id, qty.data, cost],
       );
-      return reply.redirect(`/owner/orders/${id}`, 303);
+      return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
     });
 
     app.post('/owner/orders/:id/lines/:line/remove', async (req, reply) => {
@@ -225,7 +234,7 @@ export const orderRoutes =
       if (!o) return;
       const { id, line } = req.params as { id: string; line: string };
       if (await orderIn(o, id, ['draft'])) await pool.query(`DELETE FROM purchase_order_lines WHERE id = $1 AND order_id = $2`, [Number(line) || 0, id]);
-      return reply.redirect(`/owner/orders/${id}`, 303);
+      return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
     });
 
     app.post('/owner/orders/:id/ordered', async (req, reply) => {
@@ -245,7 +254,7 @@ export const orderRoutes =
       if (!o) return;
       const { id } = req.params as { id: string };
       await pool.query(`UPDATE purchase_orders SET status = 'cancelled' WHERE id = $1 AND store_id = $2 AND status IN ('draft', 'ordered')`, [id, o.storeId]);
-      return reply.redirect(`/owner/orders/${id}`, 303);
+      return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
     });
 
     /** Receives the delivery once: stock moves for each line and the new cost on each product. */
@@ -263,7 +272,7 @@ export const orderRoutes =
         );
         if (!h.rows[0]) {
           await client.query('ROLLBACK');
-          return reply.redirect(`/owner/orders/${id}`, 303);
+          return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
         }
         const lines = (await client.query<{ id: string; product_id: string; quantity: number; unit_cost_cents: string }>(
           `SELECT id, product_id, quantity, unit_cost_cents FROM purchase_order_lines WHERE order_id = $1`, [id],

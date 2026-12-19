@@ -19,7 +19,7 @@ export function parsePct(text: string | undefined): number | undefined {
 /** 750 → "7.5". */
 const pctNum = (bp: number) => String(bp / 100);
 import { saveProduct } from '../routes/products.js';
-import { esc, money, notice, page, parseMoney, plain } from './html.js';
+import { esc, money, notice, page, parseMoney, plain, fidField, formId } from './html.js';
 import { nav, type NavItem, type Owner, ownerOf, sameOrigin, signOut } from './routes.js';
 
 type Form = Record<string, string | undefined>;
@@ -121,7 +121,7 @@ export const backOfficeRoutes =
         p.id ? `Edit ${p.name}` : 'Add product',
         `${notice(error, true)}<form class="card" method="post" action="/owner/products">
           <h2>${p.id ? `Edit ${esc(p.name)}` : 'Add product'}</h2>
-          <input type="hidden" name="id" value="${v(p.id)}">
+          <input type="hidden" name="id" value="${v(p.id)}">${p.id ? '' : fidField()}
           <div class="fields">
             <label>Name<input name="name" required maxlength="200" value="${v(p.name)}"></label>
             <label>Category<input name="category" maxlength="100" value="${v(p.category)}"></label>
@@ -209,7 +209,7 @@ export const backOfficeRoutes =
       }
       const below = isBelowCost(price, cost, draft.gst_free) || (member != null && isBelowCost(member, cost, draft.gst_free));
       if (below && f.belowCost !== '1') return redo('This price is below cost. Tick the box to confirm.', true);
-      const id = draft.id ?? randomUUID();
+      const id = draft.id ?? formId(f);
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
@@ -292,7 +292,7 @@ export const backOfficeRoutes =
         <section class="card"><h2>Running and coming up (${offers.rows.length})</h2>
           ${offers.rows.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">Price</th><th>Starts</th><th>Ends</th><th></th></tr>${rows}</table></div>` : '<p class="mute">No offers right now.</p>'}
         </section>
-        <form class="card" method="post" action="/owner/offers"><h2>New offer</h2>
+        <form class="card" method="post" action="/owner/offers"><h2>New offer</h2>${fidField()}
           <datalist id="products">${products.rows.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist>
           <div class="fields">
             <label>Product (name or barcode)<input name="product" list="products" required value="${v('product')}"></label>
@@ -307,7 +307,7 @@ export const backOfficeRoutes =
           <p class="mute">An offer never sells below cost: a lower price is raised to the lowest price that covers cost. Daily near-expiry offers can also be made on a till.</p>
           <div class="actions"><button type="submit">Save offer</button></div>
         </form>
-        <form class="card" method="post" action="/owner/offers/multibuy"><h2>New multi-buy deal</h2>
+        <form class="card" method="post" action="/owner/offers/multibuy"><h2>New multi-buy deal</h2>${fidField()}
           <p class="mute">Like "2 for $5" or "any 6 beers for $30". Mix and match: any of the products below count towards the deal.</p>
           <div class="fields">
             <label>Buy this many<input name="buy" type="number" min="2" max="99" required value="${esc(form.buy ?? '2')}"></label>
@@ -348,7 +348,7 @@ export const backOfficeRoutes =
       const at = async (d: string | undefined, addDays: number) =>
         d ? (await pool.query<{ t: Date }>(`SELECT (($1::date + $3::int)::timestamp AT TIME ZONE $2) AS t`, [d, o.tz, addDays])).rows[0]!.t.toISOString() : null;
       const offer = {
-        id: randomUUID(),
+        id: formId(f),
         productId: p.id,
         priceCents: price,
         label: (f.label ?? '').trim(),
@@ -405,7 +405,7 @@ export const backOfficeRoutes =
         d ? (await pool.query<{ t: Date }>(`SELECT (($1::date + $3::int)::timestamp AT TIME ZONE $2) AS t`, [d, o.tz, addDays])).rows[0]!.t.toISOString() : null;
       const list = [...ids];
       const offer = {
-        id: randomUUID(),
+        id: formId(f),
         productId: list[0]!,
         productIds: list,
         buyQuantity: buy,
@@ -470,7 +470,7 @@ export const backOfficeRoutes =
         <section class="card"><h2>${q ? `Members matching "${esc(q)}"` : 'Members'}</h2>
           ${rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Card</th><th>Discount</th><th>Joined</th><th class="n">Visits (90 days)</th><th class="n">Spent (90 days)</th></tr>${list}</table></div>` : '<p class="mute">No members yet. Sign customers up at the till, or add them here.</p>'}
         </section>
-        <form class="card" method="post" action="/owner/members"><h2>Add member</h2>
+        <form class="card" method="post" action="/owner/members"><h2>Add member</h2>${fidField()}
           <div class="fields">
             <label>Name<input name="name" required maxlength="100" value="${v('name')}"></label>
             <label>Mobile<input name="phone" type="tel" maxlength="30" value="${v('phone')}"></label>
@@ -499,18 +499,24 @@ export const backOfficeRoutes =
       if (!f.name?.trim()) return membersPage(o, '', undefined, 'Enter a name.', f);
       const discountBp = parsePct(f.discount);
       if (discountBp === undefined) return membersPage(o, '', undefined, 'Discount is a percent from 0 to 50, like 5 or 7.5.', f);
+      const memberId = formId(f);
       const phoneDigits = (f.phone ?? '').replace(/[^0-9]/g, '');
       if (f.phone?.trim() && phoneDigits.length < 8) return membersPage(o, '', undefined, 'That phone number looks short.', f);
       if (phoneDigits) {
-        const taken = await pool.query(`SELECT 1 FROM members WHERE store_id = $1 AND phone_digits = $2 AND active`, [o.storeId, phoneDigits]);
+        const taken = await pool.query(`SELECT 1 FROM members WHERE store_id = $1 AND phone_digits = $2 AND active AND id <> $3`, [o.storeId, phoneDigits, memberId]);
         if (taken.rowCount) return membersPage(o, '', undefined, 'A member already has this phone number.', f);
+      }
+      const email = (f.email ?? '').trim();
+      if (email) {
+        const taken = await pool.query(`SELECT 1 FROM members WHERE store_id = $1 AND lower(email) = lower($2) AND active AND id <> $3`, [o.storeId, email, memberId]);
+        if (taken.rowCount) return membersPage(o, '', undefined, 'A member already has this email.', f);
       }
       const client = await pool.connect();
       let err: string | null;
       try {
         await client.query('BEGIN');
         err = await saveMember(client, o.storeId, {
-          id: randomUUID(),
+          id: memberId,
           name: f.name.trim().slice(0, 100),
           phone: f.phone?.trim() || null,
           email: f.email?.trim() || null,

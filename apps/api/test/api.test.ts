@@ -442,6 +442,15 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     r = await post('/owner/members', { name: 'Tom', phone: '0400 111 222', cardCode: 'M2', discount: '7.5' });
     assert.equal(r.statusCode, 303);
     assert.equal((await pool.query(`SELECT discount_bp FROM members WHERE name = 'Tom'`)).rows[0].discount_bp, 750);
+    // The same Add member form sent twice saves one member.
+    const mfid = '21111111-2222-4333-8444-555555555555';
+    r = await post('/owner/members', { name: 'Ann', email: 'ann@test.example', fid: mfid });
+    assert.equal(r.statusCode, 303);
+    r = await post('/owner/members', { name: 'Ann', email: 'ann@test.example', fid: mfid });
+    assert.equal(r.statusCode, 303);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM members WHERE name = 'Ann'`)).rows[0].n, 1);
+    r = await post('/owner/members', { name: 'Ann B', email: 'ANN@test.example' });
+    assert.match(r.body, /already has this email/);
     r = await post('/owner/members', { name: 'Too much', discount: '60' });
     assert.match(r.body, /0 to 50/);
     r = await post('/owner/members/m-1/discount', { discount: '10' });
@@ -475,9 +484,16 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     // Supplier and a suggested order from what is running low (store default 12).
     r = await post('/owner/suppliers', { name: 'Dairy Co', phone: '02 9000 1111' });
     assert.equal(r.statusCode, 303);
+    r = await post('/owner/suppliers', { name: 'dairy co ' });
+    assert.match(r.body, /already a supplier called/);
     const supplier = (await pool.query(`SELECT id FROM suppliers WHERE name = 'Dairy Co'`)).rows[0].id;
-    r = await post('/owner/orders', { supplierId: supplier, suggest: '1' });
+    // A double click sends the same form twice: one order, not two.
+    const fid = '11111111-2222-4333-8444-555555555555';
+    r = await post('/owner/orders', { supplierId: supplier, suggest: '1', fid });
     assert.equal(r.statusCode, 303);
+    const resent = await post('/owner/orders', { supplierId: supplier, suggest: '1', fid });
+    assert.equal(resent.headers.location, r.headers.location);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM purchase_orders WHERE supplier_id = $1`, [supplier])).rows[0].n, 1);
     const orderUrl = String(r.headers.location);
     const orderId = orderUrl.split('/').pop()!;
     r = await app.inject({ url: orderUrl, headers: { cookie } });

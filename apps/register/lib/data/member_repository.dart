@@ -11,6 +11,9 @@ abstract class MemberRepository {
   /// Matches card code or phone exactly, or every word of the name.
   Future<List<Member>> search(String query, {int limit = 50});
 
+  /// The active member with this email, ignoring case.
+  Future<Member?> byEmail(String email);
+
   /// A scanned member card, or a full phone number.
   Future<Member?> byCode(String code);
 
@@ -46,6 +49,12 @@ class MemoryMemberRepository implements MemberRepository {
         .take(limit)
         .toList()
       ..sort((a, b) => a.name.compareTo(b.name));
+  }
+
+  @override
+  Future<Member?> byEmail(String email) async {
+    final e = email.trim().toLowerCase();
+    return _members.values.where((m) => m.active && (m.email ?? '').trim().toLowerCase() == e).firstOrNull;
   }
 
   @override
@@ -121,6 +130,13 @@ class SqliteMemberRepository implements MemberRepository {
         orderBy: 'name COLLATE NOCASE',
         limit: limit);
     return rows.map(_fromRow).toList();
+  }
+
+  @override
+  Future<Member?> byEmail(String email) async {
+    final rows = await _db.query('members',
+        where: 'active = 1 AND LOWER(TRIM(email)) = ?', whereArgs: [email.trim().toLowerCase()], limit: 1);
+    return rows.isEmpty ? null : _fromRow(rows.first);
   }
 
   @override

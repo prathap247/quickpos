@@ -142,6 +142,7 @@ class ProductImporter {
   Future<ImportPlan> plan(List<List<String>> table, ColumnMapping map) async {
     final out = <ImportRow>[];
     final seenBarcodes = <String, int>{};
+    final seenNames = <String, int>{};
     String cell(List<String> row, ImportField f) {
       final i = map[f];
       return i == null || i >= row.length ? '' : row[i].trim();
@@ -205,15 +206,28 @@ class ProductImporter {
         warnings.add('Member price is below cost');
       }
 
+      // Without a barcode the name is the only way to match: the same name
+      // twice in one file would make two products.
+      final nameKey = name.trim().toLowerCase();
+      if (barcode.isEmpty && nameKey.isNotEmpty && seenNames.containsKey(nameKey)) {
+        errors.add('"$name" is already on line ${seenNames[nameKey]} and neither has a barcode');
+      }
+
       if (errors.isNotEmpty) {
         out.add(ImportRow(line, RowAction.skip, null, errors, warnings));
         continue;
       }
       if (barcode.isNotEmpty) seenBarcodes[barcode] = line;
+      if (nameKey.isNotEmpty) seenNames.putIfAbsent(nameKey, () => line);
 
-      final existing = barcode.isEmpty ? null : await repo.findByBarcode(barcode);
+      // Match an existing product by barcode, or else by exact name, so
+      // importing the same file twice updates rather than duplicates.
+      var existing = barcode.isEmpty ? null : await repo.findByBarcode(barcode);
+      if (existing == null && barcode.isEmpty) {
+        existing = (await repo.search(name, limit: 50)).where((p) => p.name.trim().toLowerCase() == nameKey).firstOrNull;
+      }
       final category = cell(row, ImportField.category);
-      final product = Product(
+      final fresh = Product(
         id: existing?.id ?? newId(),
         name: name,
         barcodes: {
@@ -228,6 +242,25 @@ class ProductImporter {
         reorderAt: existing?.reorderAt,
         ageRestricted: existing?.ageRestricted ?? looksAgeRestricted(category),
       );
+      // An update keeps what the file has no column for: sold by weight,
+      // packs and the alert level.
+      final product = existing == null
+          ? fresh
+          : Product(
+              id: fresh.id,
+              name: fresh.name,
+              barcodes: fresh.barcodes,
+              priceCents: fresh.priceCents,
+              costCents: fresh.costCents,
+              memberPriceCents: map[ImportField.memberPrice] == null ? existing.memberPriceCents : fresh.memberPriceCents,
+              gstFree: fresh.gstFree,
+              category: fresh.category,
+              reorderAt: existing.reorderAt,
+              ageRestricted: existing.ageRestricted,
+              soldByWeight: existing.soldByWeight,
+              packOfId: existing.packOfId,
+              packUnits: existing.packUnits,
+            );
       out.add(ImportRow(line, existing == null ? RowAction.create : RowAction.update,
           product, errors, warnings));
     }
