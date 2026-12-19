@@ -115,7 +115,7 @@ export const ownerRoutes =
       page(
         'QuickPOS owner sign-in',
         `<form class="login card" method="post" action="/owner/login">
-          <h2>QuickPOS owner sign-in</h2>
+          <h2>Owner sign-in</h2><p class="mute" style="margin:0 0 6px">Sales, stock and reports for your shop.</p>
           <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="${esc(email)}">
           <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
           <button type="submit">Sign in</button>

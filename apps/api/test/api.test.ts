@@ -232,7 +232,7 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.match(r.body, /owner sign-in/);
     assert.match(String(r.headers['content-security-policy']), /default-src 'none'/);
     assert.match(String(r.headers['content-security-policy']), /font-src 'self'/);
-    const font = await app.inject({ url: '/owner/fonts/shrikhand-latin-400-normal.woff2' });
+    const font = await app.inject({ url: '/owner/fonts/fraunces-latin-600-normal.woff2' });
     assert.equal(font.statusCode, 200);
     assert.equal(font.headers['content-type'], 'font/woff2');
     assert.match(String(font.headers['cache-control']), /immutable/);
