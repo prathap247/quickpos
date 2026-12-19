@@ -208,7 +208,7 @@ export const nav = (on: NavItem) =>
   `<nav>${NAV.map(([k, href, label]) => `<a href="${href}"${on === k ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 
 export const signOut = (o: Owner) =>
-  `<form method="post" action="/owner/logout"><button class="ghost" type="submit">Sign out ${esc(o.name)}</button></form>`;
+  `<a class="btn" href="/owner/account">Account</a><form method="post" action="/owner/logout"><button class="ghost" type="submit">Sign out ${esc(o.name)}</button></form>`;
 
 const REASON: Record<string, string> = { receive: 'Delivery', adjust: 'Adjustment', stocktake: 'Stocktake', sale: 'Sale', refund: 'Refund' };
 

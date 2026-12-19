@@ -6,7 +6,7 @@ import type pg from 'pg';
 import { buildApp } from '../src/app.ts';
 import { createPool } from '../src/db/pool.ts';
 import { migrate } from '../src/db/migrate.ts';
-import { createStore, revokeDevice } from '../src/auth/accounts.ts';
+import { changeEmail, createStore, revokeDevice, setPassword } from '../src/auth/accounts.ts';
 import { hashKey, newDeviceKey } from '../src/auth/crypto.ts';
 
 // Needs a throwaway PostgreSQL: TEST_DATABASE_URL. Skipped when unset.
@@ -482,4 +482,35 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     r = await app.inject({ url: '/owner/members', headers: { cookie: otherCookie } });
     assert.doesNotMatch(r.body, /Priya/);
   });
+
+  test('owner changes email and password; operator reset', async () => {
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    const ct = { 'content-type': 'application/x-www-form-urlencoded' };
+    const login = (email: string, password: string) =>
+      app.inject({ method: 'POST', url: '/owner/login', headers: ct, payload: enc({ email, password }) });
+    let r = await login('other@test.example', 'another pass 2');
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    const save = (o: Record<string, string>) => app.inject({ method: 'POST', url: '/owner/account', headers: { ...ct, cookie }, payload: enc(o) });
+    r = await save({ email: 'other@test.example', current: 'wrong', password: 'new password 3', confirm: 'new password 3' });
+    assert.match(r.body, /Current password is wrong/);
+    r = await save({ email: 'owner@test.example', current: 'another pass 2' });
+    assert.match(r.body, /Another account uses that email/);
+    r = await save({ email: 'oscar@test.example', current: 'another pass 2', password: 'short', confirm: 'short' });
+    assert.match(r.body, /at least 10/);
+    r = await save({ email: 'oscar@test.example', current: 'another pass 2', password: 'new password 3', confirm: 'new password 3' });
+    assert.equal(r.statusCode, 303);
+    r = await app.inject({ url: '/owner', headers: { cookie } });
+    assert.match(r.body, /owner sign-in/, 'a password change signs the page out');
+    assert.equal((await login('other@test.example', 'another pass 2')).statusCode, 401);
+    assert.equal((await login('oscar@test.example', 'new password 3')).statusCode, 303);
+    assert.equal((await app.inject({ url: '/v1/products', headers: other })).statusCode, 200, 'tills stay connected');
+
+    assert.equal(await setPassword(pool, 'OSCAR@test.example', 'operator reset 4'), true);
+    assert.equal(await setPassword(pool, 'nobody@test.example', 'operator reset 4'), false);
+    await assert.rejects(setPassword(pool, 'oscar@test.example', 'short'));
+    assert.equal((await login('oscar@test.example', 'operator reset 4')).statusCode, 303);
+    assert.equal(await changeEmail(pool, 'oscar@test.example', 'not an email'), 'invalid');
+    assert.equal(await changeEmail(pool, 'oscar@test.example', 'o@test.example'), 'ok');
+  });
 });
+
