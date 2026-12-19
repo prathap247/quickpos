@@ -9,6 +9,7 @@ import '../receipt/receipt_builder.dart';
 import '../services.dart';
 import 'return_screen.dart';
 import 'shift_gate.dart';
+import 'problems.dart';
 
 String _when(DateTime t) => ReceiptBuilder.date(t);
 
@@ -140,12 +141,8 @@ class _SaleDetailScreenState extends State<SaleDetailScreen> {
 
   Future<void> _reprint() async {
     final doc = widget.services.receipts.build(_sale!, originalNumber: _originalNumber, copy: true);
-    try {
-      await widget.services.hardware.printer.print(doc);
-    } catch (e) {
-      debugPrint('hardware: $e');
-    }
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Receipt copy printed')));
+    final ok = await widget.services.hardware.tryPrint(doc);
+    if (mounted) tellCashier(ok ? 'Receipt copy printed' : printerProblem, context: context, error: !ok);
   }
 
   @override

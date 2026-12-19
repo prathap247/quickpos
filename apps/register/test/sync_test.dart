@@ -30,6 +30,12 @@ const cola = Product(id: 'cola', name: 'Cola 1.25L', priceCents: 352, costCents:
 /// Enough of apps/api to sync against, in memory.
 class FakeApi {
   bool up = true;
+
+  /// Answers like a Wi-Fi sign-in page: 200 with a web page.
+  bool captivePortal = false;
+
+  /// Answers product pulls with JSON of the wrong shape.
+  bool garbled = false;
   String key = 'key-1';
   final calls = <String>[];
   final sales = <String, Map>{};
@@ -62,6 +68,8 @@ class FakeApi {
 
   late final client = MockClient((req) async {
     if (!up) throw const SocketException('connection refused');
+    if (captivePortal) return http.Response('<html><body>Sign in to Cafe Wi-Fi</body></html>', 200);
+    if (garbled && req.url.path == '/v1/products') return http.Response('{"products": "nope"}', 200);
     final path = req.url.path;
     if (path == '/v1/auth/register-device') {
       final b = jsonDecode(req.body) as Map;
@@ -175,6 +183,32 @@ void main() {
     await SqliteSaleRepository(db).save(Checkout(registerId: 'r', newId: () => '$id-${b.hashCode}-${DateTime.now().microsecondsSinceEpoch}')
         .cashSale(b, tenderedCents: 500, number: 1));
   }
+
+  test('a Wi-Fi sign-in page or a garbled reply backs off like being offline, never throws', () async {
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+    await sell('a');
+    api.captivePortal = true;
+    var s = await sync.syncNow();
+    expect(s.error, contains('Wi-Fi has a sign-in page'));
+    expect(s.pending, 1, reason: 'the bill stays queued');
+    expect(sync.nextRun.isAfter(now.add(const Duration(seconds: 20))), isTrue, reason: 'backs off');
+    api.captivePortal = false;
+    api.garbled = true;
+    s = await sync.syncNow();
+    expect(s.error, startsWith('Sync problem'));
+    expect(s.running, isFalse);
+    final first = sync.nextRun;
+    // Still failing: the wait doubles.
+    s = await sync.syncNow();
+    expect(sync.nextRun.isAfter(first), isTrue);
+    // A new bill while failing asks for a retry within 30 seconds, not 10 minutes.
+    sync.nudge();
+    expect(sync.nextRun.isBefore(now.add(const Duration(seconds: 31))), isTrue);
+    api.garbled = false;
+    s = await sync.syncNow();
+    expect(s.error, isNull);
+    expect(s.pending, 0);
+  });
 
   test('without a server nothing is sent and sales stay queued', () async {
     await sell('a');

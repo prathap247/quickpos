@@ -4,6 +4,9 @@ import { migrate } from './db/migrate.js';
 import { mailerFromEnv } from './alerts/email.js';
 import { startAlertScheduler } from './alerts/low-stock.js';
 
+// Log and keep serving: one failed background task must not take every till offline.
+process.on('unhandledRejection', (err) => console.error('unhandled rejection:', err));
+
 const pool = createPool();
 if (process.env.MIGRATE_ON_START !== 'false') await migrate(pool);
 const mailer = mailerFromEnv();

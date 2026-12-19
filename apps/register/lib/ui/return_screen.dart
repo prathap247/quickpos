@@ -7,6 +7,7 @@ import '../services.dart';
 import 'card_payment_dialog.dart';
 import 'manager_approval.dart';
 import 'shift_gate.dart';
+import 'problems.dart';
 
 /// Return goods from a past sale: pick lines and quantities, choose how the
 /// money goes back, get a manager's approval, then refund and print.
@@ -106,12 +107,9 @@ class _ReturnScreenState extends State<ReturnScreen> {
       await svc.sales.save(refund);
       svc.sync?.nudge();
       final doc = svc.receipts.build(refund, originalNumber: widget.sale.number);
-      try {
-        if (_method == Tender.cash) await svc.hardware.drawer.open();
-        await svc.hardware.printer.print(doc);
-      } catch (e) {
-        debugPrint('hardware: $e');
-      }
+      // Drawer and printer faults are reported, never undo the saved refund.
+      if (_method == Tender.cash && !await svc.hardware.tryOpenDrawer() && mounted) tellCashier(drawerProblem, context: context);
+      if (!await svc.hardware.tryPrint(doc) && mounted) tellCashier(printerProblem, context: context);
       if (!mounted) return;
       await showDialog<void>(
         context: context,

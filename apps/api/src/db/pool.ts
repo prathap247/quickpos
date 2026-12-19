@@ -9,5 +9,9 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (v) => {
 
 export function createPool(connectionString = process.env.DATABASE_URL): pg.Pool {
   if (!connectionString) throw new Error('DATABASE_URL is not set (see apps/api/.env.example)');
-  return new pg.Pool({ connectionString, max: 10 });
+  const pool = new pg.Pool({ connectionString, max: 10, connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000 });
+  // An idle connection dropped by the database (Neon suspends idle computes)
+  // emits 'error' on the pool; without a listener that would stop the server.
+  pool.on('error', (err) => console.error('database connection lost (will reconnect):', err.message));
+  return pool;
 }

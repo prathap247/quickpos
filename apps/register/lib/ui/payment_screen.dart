@@ -11,7 +11,9 @@ import '../hardware/hardware.dart';
 import 'card_payment_dialog.dart';
 
 /// Saves the fully paid sale. Returns the saved sale and the printed receipt.
-typedef CompletePayment = Future<(CompletedSale, ReceiptDocument)> Function(PaymentPlan plan);
+/// Saves the paid sale. Returns it, its receipt, and whether the receipt
+/// was printed (false when printing was not asked for or the printer failed).
+typedef CompletePayment = Future<(CompletedSale, ReceiptDocument, bool)> Function(PaymentPlan plan);
 
 /// Take payment: cash by denomination, card on the card machine, bank
 /// transfer, or an Uber Eats / DoorDash order. Payments can be split, for
@@ -41,7 +43,8 @@ class PaymentScreen extends StatefulWidget {
   /// Whether the receipt was already printed. If not, the done screen offers
   /// a Print receipt button that calls [onPrint].
   final bool printed;
-  final Future<void> Function(ReceiptDocument receipt)? onPrint;
+  /// Prints the receipt; true when the printer took it.
+  final Future<bool> Function(ReceiptDocument receipt)? onPrint;
 
   /// The done screen moves on to the next customer by itself after this
   /// long. Null waits for a tap.
@@ -69,6 +72,9 @@ class _PaymentScreenState extends State<PaymentScreen> {
   Timer? _next;
   int _nextIn = 0;
   bool _printedNow = false;
+
+  /// The printer did not take the receipt (off, no paper, not connected).
+  bool _printFailed = false;
 
   @override
   void initState() {
@@ -137,16 +143,21 @@ class _PaymentScreenState extends State<PaymentScreen> {
       _error = null;
     });
     try {
-      final (sale, receipt) = await widget.onComplete(_plan);
+      final (sale, receipt, printedOk) = await widget.onComplete(_plan);
       if (mounted) {
         setState(() {
           _sale = sale;
           _receipt = receipt;
+          _printedNow = printedOk;
+          _printFailed = widget.printed && !printedOk;
         });
         _startAutoNext();
       }
     } catch (e) {
-      if (mounted) setState(() => _error = 'Could not save the sale: $e');
+      if (mounted) {
+        setState(() => _error = 'The payment is taken, but the bill could not be saved on this till ($e). '
+            'Do not take the money again. Tap Save again.');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -252,7 +263,16 @@ class _PaymentScreenState extends State<PaymentScreen> {
       ),
       if (_error != null) ...[
         const SizedBox(height: 8),
-        Text(_error!, style: TextStyle(color: scheme.error)),
+        Text(_error!, key: const Key('payment-error'), style: TextStyle(color: scheme.error)),
+        if (_plan.isPaid && _sale == null) ...[
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            key: const Key('retry-save'),
+            onPressed: _busy ? null : _afterPayment,
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('Save again'),
+          ),
+        ],
       ],
       const SizedBox(height: 12),
     ]);
@@ -651,21 +671,33 @@ class _PaymentScreenState extends State<PaymentScreen> {
             ),
         ]),
         const SizedBox(height: 8),
-        if (widget.printed || _printedNow)
+        if (_printedNow)
           Text('Receipt printed.', textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: scheme.onSurfaceVariant))
-        else if (widget.onPrint != null)
+        else if (widget.onPrint != null) ...[
+          if (_printFailed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text('The printer did not respond. Check it is on, has paper and is connected. The bill is saved.',
+                  key: const Key('print-failed'), textAlign: TextAlign.center, style: TextStyle(color: scheme.error)),
+            ),
           Center(
             child: OutlinedButton.icon(
               key: const Key('print-receipt'),
               onPressed: () async {
                 _stayHere();
-                await widget.onPrint!(_receipt!);
-                if (mounted) setState(() => _printedNow = true);
+                final ok = await widget.onPrint!(_receipt!);
+                if (mounted) {
+                  setState(() {
+                    _printedNow = ok;
+                    _printFailed = !ok;
+                  });
+                }
               },
               icon: const Icon(Icons.print_outlined),
-              label: const Text('Print receipt'),
+              label: Text(_printFailed ? 'Try printing again' : 'Print receipt'),
             ),
           ),
+        ],
         const SizedBox(height: 24),
         FilledButton.icon(
           key: const Key('next-customer'),

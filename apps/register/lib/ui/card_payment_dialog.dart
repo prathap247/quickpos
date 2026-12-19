@@ -65,16 +65,25 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
     }
     final attempt = ++_attempt;
     setState(() => _state = _State.waiting);
-    final r = widget.refund
-        ? await widget.terminal.refund(amountCents: widget.amountCents, reference: widget.newReference())
-        : await widget.terminal.purchase(
-            amountCents: widget.amountCents, reference: widget.newReference(), moto: widget.moto);
+    TerminalOutcome outcome;
+    TerminalResult? r;
+    try {
+      r = widget.refund
+          ? await widget.terminal.refund(amountCents: widget.amountCents, reference: widget.newReference())
+          : await widget.terminal.purchase(
+              amountCents: widget.amountCents, reference: widget.newReference(), moto: widget.moto);
+      outcome = r.outcome;
+    } catch (_) {
+      // A driver fault is treated like a lost connection: the cashier checks
+      // the machine's screen, so a payment that went through is never charged twice.
+      outcome = TerminalOutcome.connectionLost;
+    }
     // An answer that arrives after the cashier gave up waiting is ignored;
     // the cashier is already checking the machine by hand.
     if (!mounted || attempt != _attempt || _state != _State.waiting) return;
-    switch (r.outcome) {
+    switch (outcome) {
       case TerminalOutcome.approved:
-        Navigator.of(context).pop(CardOutcome(r));
+        Navigator.of(context).pop(CardOutcome(r!));
       case TerminalOutcome.declined || TerminalOutcome.cancelled:
         setState(() {
           _last = r;

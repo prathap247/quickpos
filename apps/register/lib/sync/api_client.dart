@@ -78,7 +78,13 @@ class ApiClient {
       throw ApiException('Cannot reach the server ($e)');
     }
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      return res.body.isEmpty ? const {} : jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.body.isEmpty) return const {};
+      try {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      } catch (_) {
+        // Hotel-style Wi-Fi sign-in pages and proxies answer with a web page.
+        throw ApiException('The server sent an unexpected reply. If this Wi-Fi has a sign-in page, open a browser and sign in first.');
+      }
     }
     var msg = res.reasonPhrase ?? 'error';
     try {
