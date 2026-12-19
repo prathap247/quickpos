@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "au.quickpos" "\0"
-            VALUE "FileDescription", "quickpos_register" "\0"
+            VALUE "FileDescription", "QuickPOS register" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "quickpos_register" "\0"
+            VALUE "InternalName", "QuickPOS" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 au.quickpos. All rights reserved." "\0"
-            VALUE "OriginalFilename", "quickpos_register.exe" "\0"
-            VALUE "ProductName", "quickpos_register" "\0"
+            VALUE "OriginalFilename", "QuickPOS.exe" "\0"
+            VALUE "ProductName", "QuickPOS" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

@@ -1,0 +1,78 @@
+name: Windows and Android till apps
+# Test builds of the register for Windows PCs and Android touchscreens.
+# On main they refresh the "windows-latest" and "android-latest" pre-releases,
+# so there is one stable download link for each.
+on:
+  push:
+    branches: [main]
+    paths: ['apps/register/**', '.github/workflows/apps.yml']
+  pull_request:
+    paths: ['apps/register/windows/**', 'apps/register/android/**', '.github/workflows/apps.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/register
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: Zip the app
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath QuickPOS-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuickPOS-windows
+          path: apps/register/QuickPOS-windows.zip
+      - name: Publish windows-latest
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete windows-latest --yes --cleanup-tag || true
+          gh release create windows-latest QuickPOS-windows.zip --prerelease --target "$GITHUB_SHA" \
+            --title "QuickPOS for Windows (latest test build)" \
+            --notes "Unsigned test build from main. Unzip to a folder and run QuickPOS.exe. Windows may warn that it is from an unknown publisher: choose More info, then Run anyway."
+
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/register
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - run: cp build/app/outputs/flutter-apk/app-release.apk QuickPOS-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuickPOS-android
+          path: apps/register/QuickPOS-android.apk
+      - name: Publish android-latest
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest QuickPOS-android.apk --prerelease --target "$GITHUB_SHA" \
+            --title "QuickPOS for Android (latest test build)" \
+            --notes "Test build from main, signed with a test key. On the tablet, allow installing apps from your browser or file manager, then open the APK."

@@ -1,0 +1,46 @@
+name: Nightly backup
+# Encrypted pg_dump of the server database, kept 30 days on the run.
+# Does nothing until BACKUP_DATABASE_URL and BACKUP_PASSPHRASE are set as
+# repository secrets (see docs/deploy.md, Backups).
+on:
+  schedule:
+    - cron: '0 15 * * *' # 2 am Sydney (summer time), 1 am in winter
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    env:
+      DB: ${{ secrets.BACKUP_DATABASE_URL }}
+      PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+    steps:
+      - name: Check secrets
+        id: check
+        run: |
+          if [ -z "$DB" ] || [ -z "$PASSPHRASE" ]; then
+            echo "Backup secrets are not set; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install PostgreSQL 16 client
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -q && sudo apt-get install -yq postgresql-client-16
+      - name: Dump and encrypt
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          /usr/lib/postgresql/16/bin/pg_dump --format=custom --no-owner "$DB" > quickpos.dump
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$PASSPHRASE" --symmetric --cipher-algo AES256 -o quickpos.dump.gpg quickpos.dump
+          rm quickpos.dump
+          ls -l quickpos.dump.gpg
+      - uses: actions/upload-artifact@v4
+        if: steps.check.outputs.skip != 'true'
+        with:
+          name: quickpos-backup-${{ github.run_id }}
+          path: quickpos.dump.gpg
+          retention-days: 30

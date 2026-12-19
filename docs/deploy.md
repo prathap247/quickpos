@@ -44,4 +44,40 @@ Free plans can pause when idle, so the first sync after a quiet spell may take a
 - List a store's tills: `node dist/cli.js devices <store-id>`
 - Block a lost or stolen till: `node dist/cli.js revoke-device <device-id>`. Its sales stay on the till until it is connected again.
 - Logs never contain passwords or till keys (they are redacted).
-- Back up the database daily (Neon and Azure both do point-in-time restore).
+- Owner forgot their password: `QP_OWNER_PASSWORD='new long password' node dist/cli.js reset-password owner@example.com`. Owners can also change their email and password themselves under **Account** on the owner page. Tills stay connected either way.
+- Change an owner's email: `node dist/cli.js change-email old@example.com new@example.com`.
+
+## Backups
+
+Two layers, so one mistake never loses a shop's sales:
+
+1. **The database's own restore.** Neon and Azure Database for PostgreSQL can both restore to an earlier point in time. Check how far back your plan goes (free plans keep only a short window; set Azure's backup retention to at least 7 days).
+2. **A nightly copy you hold.** The *Nightly backup* workflow (`.github/workflows/backup.yml`) runs `pg_dump` every night at 2 am Sydney time, encrypts it, and keeps it for 30 days as a private download on the workflow run. It does nothing until you add two repository secrets (GitHub → Settings → Secrets and variables → Actions):
+   - `BACKUP_DATABASE_URL`: the database connection string (paste it there only).
+   - `BACKUP_PASSPHRASE`: a long passphrase. Keep it somewhere safe outside GitHub: without it the backups cannot be opened.
+
+   To restore: download the `.dump.gpg` file from a run, then
+   `gpg --decrypt quickpos.dump.gpg > quickpos.dump` and `pg_restore --clean --no-owner -d "$DATABASE_URL" quickpos.dump`.
+   Try a restore into a spare database once before go-live.
+
+The tills are a third copy: every sale stays on the till and is resent if the server ever lost it.
+
+## Go-live checklist
+
+- [ ] Server on Azure (section 2) with backups on, and a restore tried once.
+- [ ] Store created; owner changed the password from the one used in testing.
+- [ ] On each till: **Store and printer** filled in (name, ABN, address, logo), printer test slip printed, cash drawer opens, card machine set to **Standalone** (any machine) until a connected machine is added.
+- [ ] Owner PIN changed from 1234; each staff member has their own PIN.
+- [ ] Products imported, prices and costs checked on the owner page **Products** tab.
+- [ ] One test sale of each kind (cash, card, split, refund) and an **End of day**, then check them on the owner page.
+- [ ] Auto-lock set (5 minutes by default).
+
+## Till apps
+
+| Device | Download (latest test build) | First run |
+| --- | --- | --- |
+| Windows PC | *windows-latest* release: `QuickPOS-windows.zip` | Unzip to a folder (e.g. `C:\QuickPOS`) and run `QuickPOS.exe`. Unsigned: choose More info → Run anyway. |
+| Android tablet or touchscreen | *android-latest* release: `QuickPOS-android.apk` | Allow installing apps from the browser or file manager, open the APK. |
+| Mac | *mac-latest* release: `QuickPOS-mac.zip` | Unzip, run `xattr -cr ~/Downloads/QuickPOS.app` once. |
+
+These are test builds. Before selling them to shops, sign them (a Windows code-signing certificate, an Apple Developer ID, and a private Android upload key, or publish through Google Play) so the security warnings go away.
