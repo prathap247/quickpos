@@ -31,6 +31,12 @@ class ProductPage {
   int get length => active.length + inactiveIds.length;
 }
 
+class StockSnapshot {
+  const StockSnapshot(this.levels, this.lowStockDefault);
+  final Map<String, int> levels;
+  final int? lowStockDefault;
+}
+
 class DeviceRegistration {
   const DeviceRegistration(this.deviceId, this.deviceKey, this.storeId, this.storeName);
   final String deviceId;
@@ -113,13 +119,14 @@ class ApiClient {
         _ => throw ApiException('unknown outbox kind $kind', status: 400),
       };
 
-  /// Stock on hand per product, across every till in the store.
-  Future<Map<String, int>> stockLevels() async {
+  /// Stock on hand per product across every till in the store, and the
+  /// store's default low stock level.
+  Future<StockSnapshot> stockLevels() async {
     final j = await _send('GET', '/v1/stock');
-    return {
+    return StockSnapshot({
       for (final l in (j['levels'] as List).cast<Map<String, dynamic>>())
         l['productId'] as String: (l['onHand'] as num).toInt()
-    };
+    }, (j['lowStockDefault'] as num?)?.toInt());
   }
 
   void close() => _http.close();

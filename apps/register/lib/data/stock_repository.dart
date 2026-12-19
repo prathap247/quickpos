@@ -16,7 +16,15 @@ abstract class StockRepository {
 
   /// Latest deliveries, adjustments and counts, newest first.
   Future<List<StockMoveView>> recent({int limit = 50, String? productId});
+
+  /// The store's low stock level, for products without their own.
+  Future<int> lowStockDefault();
 }
+
+/// Running low: at or below the product's alert level (or the store's), but not out.
+bool isLow(int onHand, int? reorderAt, int storeDefault) => onHand > 0 && onHand <= (reorderAt ?? storeDefault);
+
+const defaultLowStock = 5;
 
 /// Moves for a sale: each line takes its quantity out (a refund's negative
 /// lines put it back).
@@ -35,13 +43,17 @@ List<StockMove> movesForSale(CompletedSale sale) => [
 
 /// In memory: browser preview and tests. Sales come from [sales].
 class MemoryStockRepository implements StockRepository {
-  MemoryStockRepository(this.sales, {Map<String, int> start = const {}, this.names = const {}})
+  MemoryStockRepository(this.sales, {Map<String, int> start = const {}, this.names = const {}, this.lowDefault = defaultLowStock})
       : _start = Map.of(start);
 
   final MemorySaleRepository sales;
   final Map<String, int> _start;
   final Map<String, String> names;
+  final int lowDefault;
   final moves = <StockMove>[];
+
+  @override
+  Future<int> lowStockDefault() async => lowDefault;
 
   @override
   Future<Map<String, int>> onHand(Iterable<String> productIds) async {
@@ -69,6 +81,13 @@ class MemoryStockRepository implements StockRepository {
 class SqliteStockRepository implements StockRepository {
   SqliteStockRepository(this._db);
   final Database _db;
+
+  /// Pulled from the server with the stock levels.
+  @override
+  Future<int> lowStockDefault() async {
+    final r = await _db.query('settings', where: 'key = ?', whereArgs: ['low_stock_default']);
+    return r.isEmpty ? defaultLowStock : int.tryParse(r.first['value'] as String) ?? defaultLowStock;
+  }
 
   /// Adds the moves inside the sale's own transaction (SqliteSaleRepository).
   static void addSaleMoves(Batch b, CompletedSale sale) {

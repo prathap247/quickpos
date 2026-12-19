@@ -94,7 +94,7 @@ class FakeApi {
         return ok({'accepted': [for (final m in list) m['id']], 'duplicates': []});
       case 'GET /v1/stock':
         if (stockDown) return http.Response('{"error":"down"}', 503);
-        return ok({'levels': [for (final e in levels().entries) {'productId': e.key, 'onHand': e.value}]});
+        return ok({'levels': [for (final e in levels().entries) {'productId': e.key, 'onHand': e.value}], 'lowStockDefault': 8});
       case 'GET /v1/products':
         final since = req.url.queryParameters['since'];
         final limit = int.parse(req.url.queryParameters['limit']!);
@@ -379,6 +379,7 @@ void main() {
       expect(api.levels()['cola'], 23);
       expect(await onHand(), 23);
       expect(await db.query('stock_moves', where: 'synced <> 1'), isEmpty);
+      expect(await stock.lowStockDefault(), 8, reason: 'the store setting comes with the levels');
 
       // Another till sells 3 and receives 10; this till sells 1 offline.
       api.stockMoves['other-till'] = {'id': 'other-till', 'productId': 'cola', 'quantity': 7};

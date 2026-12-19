@@ -290,6 +290,32 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.match(r.body, /Stock on hand/);
     assert.match(r.body, /Cola 1\.25L/);
     assert.match(r.body, /Damaged/);
+    // Low stock: cola has 23 + earlier moves; give it its own alert level above that.
+    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ ...cola, reorderAt: 1000 }] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ ...cola }] } });
+    assert.equal((await pool.query(`SELECT reorder_at FROM products WHERE id = 'p-cola'`)).rows[0].reorder_at, 1000, 'an older till that omits it keeps it');
+    r = await app.inject({ url: '/v1/products', headers: h });
+    assert.equal(r.json().products.find((p: { id: string }) => p.id === 'p-cola').reorderAt, 1000);
+    r = await app.inject({ url: '/owner/stock?show=low', headers: { cookie } });
+    assert.match(r.body, /Running low/);
+    assert.match(r.body, /Cola 1\.25L/);
+    assert.match(r.body, /tag low/);
+    r = await app.inject({ url: '/owner/stock?show=out', headers: { cookie } });
+    assert.match(r.body, /<h2>Out of stock/);
+    assert.doesNotMatch(r.body, /tag low/, 'running-low products are not listed as out');
+
+    const lf = new URLSearchParams({ lowStockDefault: '12' }).toString();
+    r = await app.inject({ method: 'POST', url: '/owner/settings/low-stock', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', origin: 'https://evil.example' }, payload: lf });
+    assert.equal((await pool.query(`SELECT low_stock_default FROM stores WHERE id = 'store-test'`)).rows[0].low_stock_default, 5, 'cross-site change refused');
+    r = await app.inject({ method: 'POST', url: '/owner/settings/low-stock', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, payload: lf });
+    assert.equal(r.headers.location, '/owner/stock?saved=1');
+    assert.equal((await pool.query(`SELECT low_stock_default FROM stores WHERE id = 'store-test'`)).rows[0].low_stock_default, 12);
+    r = await app.inject({ url: '/v1/stock', headers: h });
+    assert.equal(r.json().lowStockDefault, 12);
+    r = await app.inject({ url: '/v1/stock', headers: other });
+    assert.equal(r.json().lowStockDefault, 5, 'only this store changed');
+
     r = await app.inject({ url: '/owner/stock?q=zzz%25', headers: { cookie } });
     assert.match(r.body, /No products yet/);
     r = await app.inject({ url: '/owner/stock' });

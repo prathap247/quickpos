@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:quickpos_register/domain/product.dart';
 import 'package:quickpos_register/data/database.dart';
 import 'package:quickpos_register/data/demo_catalogue.dart';
 import 'package:quickpos_register/data/sqlite_product_repository.dart';
@@ -31,6 +32,17 @@ void main() {
 
   test('LIKE wildcards in input are treated as text', () async {
     expect(await repo.search('%'), isEmpty);
+  });
+
+  test('keeps the low stock alert level and sends it to the API', () async {
+    final p = (await repo.findByBarcode('9300675024235'))!;
+    await repo.upsertAll([p.copyWith(reorderAt: () => 12)]);
+    final back = (await repo.findByBarcode('9300675024235'))!;
+    expect(back.reorderAt, 12);
+    expect(back.toSyncJson()['reorderAt'], 12);
+    expect(back.copyWith(priceCents: 1).reorderAt, 12, reason: 'other edits keep it');
+    expect(back.copyWith(reorderAt: () => null).reorderAt, isNull);
+    expect(Product.fromApi({...back.toSyncJson(), 'reorderAt': 7}).reorderAt, 7);
   });
 
   test('upsert updates price and barcodes', () async {

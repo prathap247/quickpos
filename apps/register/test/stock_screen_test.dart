@@ -20,13 +20,13 @@ void main() {
   late MemoryProductRepository products;
   late MemoryStockRepository stock;
 
-  Future<void> pumpApp(WidgetTester tester, {Size size = const Size(1280, 800)}) async {
+  Future<void> pumpApp(WidgetTester tester, {Size size = const Size(1280, 800), int lowDefault = defaultLowStock}) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     sales = MemorySaleRepository();
     products = MemoryProductRepository(demoCatalogue);
-    stock = MemoryStockRepository(sales, start: {cola: 10}, names: {for (final p in demoCatalogue) p.id: p.name});
+    stock = MemoryStockRepository(sales, start: {cola: 10}, names: {for (final p in demoCatalogue) p.id: p.name}, lowDefault: lowDefault);
     var n = 0;
     await tester.pumpWidget(QuickPosApp(
       services: RegisterServices(
@@ -134,6 +134,25 @@ void main() {
     await tap(tester, 'entry-save');
     expect(find.textContaining('now 16 on hand'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('running low uses the product\'s own level, else the store\'s', (tester) async {
+    await pumpApp(tester, lowDefault: 10);
+    await login(tester, '2222');
+    await tap(tester, 'open-stock');
+    String state(String id) => tester.widget<Text>(find.byKey(Key('stock-state-$id'))).data!;
+    expect(state(cola), 'running low', reason: '10 on hand, store alerts at 10');
+    final other = demoCatalogue.firstWhere((p) => p.id != cola).id;
+    expect(state(other), 'out of stock');
+
+    // Its own level of 4 overrides the store's 10.
+    final p = (await products.findByBarcode('9300675024235'))!;
+    await products.upsertAll([p.copyWith(reorderAt: () => 4)]);
+    await tester.enterText(find.byKey(const Key('stock-search')), 'Cola');
+    await tester.pumpAndSettle();
+    expect(state(cola), 'on hand');
+    expect(isLow(3, null, 5), isTrue);
+    expect(isLow(0, null, 5), isFalse, reason: 'out, not low');
   });
 
   test('sale lines become stock moves', () {

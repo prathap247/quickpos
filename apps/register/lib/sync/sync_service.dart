@@ -187,7 +187,9 @@ class SyncService {
       await _seedCatalogue(client);
       await _push(client);
       await _pull(client);
-      await SqliteStockRepository.applyLevels(db, await client.stockLevels());
+      final stock = await client.stockLevels();
+      await SqliteStockRepository.applyLevels(db, stock.levels);
+      if (stock.lowStockDefault != null) await _set('low_stock_default', '${stock.lowStockDefault}');
       final now = _clock();
       await _set('last_sync', now.toUtc().toIso8601String());
       _failures = 0;

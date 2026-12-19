@@ -12,6 +12,7 @@ class Product {
     this.gstFree = false,
     this.category,
     this.updatedAt,
+    this.reorderAt,
   });
 
   final String id;
@@ -24,6 +25,9 @@ class Product {
   final String? category;
   final DateTime? updatedAt;
 
+  /// Low stock alert at this many or fewer. Null uses the store default.
+  final int? reorderAt;
+
   /// Shape of PUT /v1/products (apps/api/src/routes/products.ts).
   Map<String, Object?> toSyncJson() => {
         'id': id,
@@ -35,6 +39,7 @@ class Product {
         'gstFree': gstFree,
         'barcodes': barcodes,
         'active': true,
+        'reorderAt': reorderAt,
       };
 
   /// A product from GET /v1/products.
@@ -48,6 +53,7 @@ class Product {
         category: j['category'] as String?,
         barcodes: [for (final b in (j['barcodes'] as List? ?? const [])) b as String],
         updatedAt: j['updatedAt'] == null ? null : DateTime.parse(j['updatedAt'] as String),
+        reorderAt: j['reorderAt'] as int?,
       );
 
   Product copyWith({
@@ -57,6 +63,7 @@ class Product {
     int? costCents,
     bool? gstFree,
     String? category,
+    int? Function()? reorderAt,
   }) =>
       Product(
         id: id,
@@ -68,5 +75,6 @@ class Product {
         gstFree: gstFree ?? this.gstFree,
         category: category ?? this.category,
         updatedAt: updatedAt,
+        reorderAt: reorderAt == null ? this.reorderAt : reorderAt(),
       );
 }

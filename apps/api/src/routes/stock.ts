@@ -76,13 +76,22 @@ export const stockRoutes =
       return { accepted, duplicates };
     });
 
-    /** GET /v1/stock — stock on hand for every product in the store with any movement. */
+    /**
+     * GET /v1/stock — stock on hand for every product in the store with any
+     * movement, and the store's default low stock level.
+     */
     app.get('/stock', async (req, reply) => {
       const store = storeId(req, reply);
-      const r = await pool.query<{ product_id: string; on_hand: string }>(
-        `SELECT product_id, sum(quantity) AS on_hand FROM stock_movements WHERE store_id = $1 GROUP BY product_id`,
-        [store],
-      );
-      return { levels: r.rows.map((x) => ({ productId: x.product_id, onHand: Number(x.on_hand) })) };
+      const [r, s] = await Promise.all([
+        pool.query<{ product_id: string; on_hand: string }>(
+          `SELECT product_id, sum(quantity) AS on_hand FROM stock_movements WHERE store_id = $1 GROUP BY product_id`,
+          [store],
+        ),
+        pool.query<{ low_stock_default: number }>(`SELECT low_stock_default FROM stores WHERE id = $1`, [store]),
+      ]);
+      return {
+        levels: r.rows.map((x) => ({ productId: x.product_id, onHand: Number(x.on_hand) })),
+        lowStockDefault: s.rows[0]?.low_stock_default ?? 5,
+      };
     });
   };

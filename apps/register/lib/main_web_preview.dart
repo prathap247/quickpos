@@ -26,7 +26,7 @@ void main() {
       shifts: MemoryShiftRepository(sales),
       demoHints: true,
       stock: MemoryStockRepository(sales,
-          start: {for (final (i, p) in demoCatalogue.indexed) p.id: i == 2 ? 0 : 6 + (i * 7) % 30},
+          start: {for (final (i, p) in demoCatalogue.indexed) p.id: i == 2 ? 0 : i == 5 ? 3 : 6 + (i * 7) % 30},
           names: {for (final p in demoCatalogue) p.id: p.name}),
     ),
   ));

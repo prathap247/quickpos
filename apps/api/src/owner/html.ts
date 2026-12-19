@@ -26,7 +26,7 @@ button.ghost{background:none;color:var(--ink);border:1px solid var(--line)}butto
 input{border:1px solid var(--line);border-radius:8px;padding:8px 10px}form.inline{display:inline}
 .login{max-width:360px;margin:12vh auto}.login label{display:block;margin:12px 0 4px;color:var(--mute);font-size:13px}.login input{width:100%}
 .login button{width:100%;margin-top:16px}.err{color:var(--bad);margin-top:10px}.scroll{overflow-x:auto}
-details summary{cursor:pointer}nav{display:flex;gap:4px}nav a{color:var(--ink);text-decoration:none;padding:6px 12px;border-radius:8px}nav a[aria-current]{background:#e6f2ee;color:var(--brand);font-weight:600}ul.items{margin:4px 0 0;padding-left:18px;color:var(--mute);font-size:13px}`;
+details summary{cursor:pointer}nav{display:flex;gap:4px}.warn{color:#b54708}.tag.low{background:#fffaeb;color:#b54708}a.tile{text-decoration:none;color:inherit}a.tile:hover{border-color:#98a2b3}a.tile.on{border-color:var(--brand);box-shadow:0 0 0 1px var(--brand)}.small{font-size:13px;font-weight:400;margin-left:8px}form.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.ok{color:var(--brand)}nav a{color:var(--ink);text-decoration:none;padding:6px 12px;border-radius:8px}nav a[aria-current]{background:#e6f2ee;color:var(--brand);font-weight:600}ul.items{margin:4px 0 0;padding-left:18px;color:var(--mute);font-size:13px}`;
 
 export function page(title: string, body: string): string {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

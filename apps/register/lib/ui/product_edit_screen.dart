@@ -30,6 +30,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
   late final _price = TextEditingController(text: p == null ? '' : _plain(p!.priceCents));
   late final _member = TextEditingController(
       text: p?.memberPriceCents == null ? '' : _plain(p!.memberPriceCents!));
+  late final _reorder = TextEditingController(text: p?.reorderAt?.toString() ?? '');
   late bool _gstFree = p?.gstFree ?? false;
   bool _saving = false;
   String? _barcodeError;
@@ -38,7 +39,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
 
   @override
   void dispose() {
-    for (final c in [_barcode, _name, _category, _cost, _price, _member]) {
+    for (final c in [_barcode, _name, _category, _cost, _price, _member, _reorder]) {
       c.dispose();
     }
     super.dispose();
@@ -74,6 +75,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       memberPriceCents: _member.text.trim().isEmpty ? null : parseDollars(_member.text),
       gstFree: _gstFree,
       category: _category.text.trim().isEmpty ? null : _category.text.trim(),
+      reorderAt: int.tryParse(_reorder.text.trim()),
     );
     await widget.repo.upsertAll([product]);
     if (mounted) Navigator.of(context).pop(product);
@@ -160,6 +162,22 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(labelText: 'Member price (optional)', prefixText: '\$'),
                     validator: _money,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    key: const Key('edit-reorder'),
+                    controller: _reorder,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Low stock alert at (optional)',
+                      helperText: 'Shows as running low at this many or fewer. Empty uses the store setting.',
+                    ),
+                    validator: (v) {
+                      final t = (v ?? '').trim();
+                      if (t.isEmpty) return null;
+                      final n = int.tryParse(t);
+                      return n == null || n < 0 || n > 1000000 ? 'Enter a whole number, 0 or more' : null;
+                    },
                   ),
                   SwitchListTile(
                     key: const Key('edit-gst-free'),

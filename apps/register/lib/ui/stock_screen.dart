@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/money.dart';
 import '../domain/product.dart';
 import '../domain/stock.dart';
+import '../data/stock_repository.dart';
 import '../services.dart';
 import 'manager_approval.dart';
 import 'shift_gate.dart';
@@ -36,6 +37,7 @@ class _StockScreenState extends State<StockScreen> {
   String? _approvedBy;
   List<Product> _items = const [];
   Map<String, int> _onHand = const {};
+  int _lowDefault = defaultLowStock;
   List<StockMoveView> _recent = const [];
 
   RegisterServices get s => widget.services;
@@ -57,8 +59,10 @@ class _StockScreenState extends State<StockScreen> {
     final items = await s.products.search(_query.text, limit: 200);
     final onHand = await s.stock!.onHand(items.map((p) => p.id));
     final recent = await s.stock!.recent(limit: 30);
+    final low = await s.stock!.lowStockDefault();
     if (!mounted) return;
     setState(() {
+      _lowDefault = low;
       _items = items;
       _onHand = onHand;
       _recent = recent;
@@ -196,6 +200,7 @@ class _StockScreenState extends State<StockScreen> {
         itemBuilder: (_, i) {
           final p = _items[i];
           final n = _onHand[p.id] ?? 0;
+          final low = isLow(n, p.reorderAt, _lowDefault);
           return ListTile(
             key: Key('stock-row-${p.id}'),
             onTap: () => _open(p),
@@ -206,8 +211,13 @@ class _StockScreenState extends State<StockScreen> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text('$n', key: Key('on-hand-${p.id}'),
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(color: n <= 0 ? lossColor : null)),
-                const Text('on hand', style: TextStyle(fontSize: 12)),
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(color: n <= 0 ? lossColor : (low ? lowStockColor : null))),
+                Text(n <= 0 ? 'out of stock' : (low ? 'running low' : 'on hand'),
+                    key: Key('stock-state-${p.id}'),
+                    style: TextStyle(fontSize: 12, color: n <= 0 ? lossColor : (low ? lowStockColor : null))),
               ],
             ),
           );
