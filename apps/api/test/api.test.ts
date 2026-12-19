@@ -189,6 +189,40 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual(health.json(), { ok: true });
   });
 
+  test('a bill from another till can be looked up by number for a return', async () => {
+    const sale = {
+      id: 'look-1', registerId: 'reg-a', status: 'completed', number: 41, createdAt: new Date().toISOString(),
+      lines: [
+        { id: 'look-l1', productId: 'p-cola', name: 'Cola', quantity: 3, unitPriceCents: 300, shelfPriceCents: 300, costCents: 100, gstFree: false },
+        { id: 'look-l2', productId: 'p-milk', name: 'Milk', quantity: 1, unitPriceCents: 350, shelfPriceCents: 350, costCents: 200, gstFree: true },
+      ],
+      payments: [{ id: 'look-p1', tender: 'card', amountCents: 1250, cardLabel: 'Visa' }],
+    };
+    const refund = {
+      id: 'look-r1', registerId: 'reg-b', status: 'refund', number: 3, createdAt: new Date().toISOString(), originalSaleId: 'look-1',
+      lines: [{ id: 'look-rl1', productId: 'p-cola', name: 'Cola', quantity: -1, unitPriceCents: 300, shelfPriceCents: 300, costCents: 100, gstFree: false, originalLineId: 'look-l1' }],
+      payments: [{ id: 'look-rp1', tender: 'cash', amountCents: -300 }],
+    };
+    let r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sale, refund] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ url: '/v1/sales/lookup?number=41', headers: h });
+    assert.equal(r.statusCode, 200, r.body);
+    const [found] = r.json().sales;
+    assert.equal(r.json().sales.length, 1);
+    assert.equal(found.id, 'look-1');
+    assert.equal(found.registerId, 'reg-a');
+    assert.equal(found.totalCents, 1250);
+    assert.deepEqual(found.lines.map((l: { id: string; quantity: number }) => [l.id, l.quantity]), [['look-l1', 3], ['look-l2', 1]]);
+    assert.equal(found.payments[0].cardLabel, 'Visa');
+    assert.deepEqual(found.returned, { 'look-l1': 1 });
+    r = await app.inject({ url: '/v1/sales/lookup?number=41&excludeRegister=reg-b', headers: h });
+    assert.deepEqual(r.json().sales[0].returned, {}, 'the asking till counts its own refunds');
+    assert.equal((await app.inject({ url: '/v1/sales/lookup?number=3', headers: h })).json().sales.length, 0, 'refunds are not offered');
+    assert.equal((await app.inject({ url: '/v1/sales/lookup?number=41', headers: other })).json().sales.length, 0, 'another store sees nothing');
+    assert.equal((await app.inject({ url: '/v1/sales/lookup', headers: h })).statusCode, 400);
+    assert.equal((await app.inject({ url: '/v1/sales/lookup?number=41' })).statusCode, 401);
+  });
+
   test('closed shifts sync idempotently (shared example)', async () => {
     const shift = JSON.parse(readFileSync(new URL('../../../packages/core-spec/sync-shift.example.json', import.meta.url), 'utf8'));
     for (let i = 0; i < 2; i++) {

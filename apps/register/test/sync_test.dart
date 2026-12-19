@@ -18,6 +18,8 @@ import 'package:quickpos_register/domain/member.dart';
 import 'package:quickpos_register/domain/offer.dart';
 import 'package:quickpos_register/domain/settlement.dart';
 import 'package:quickpos_register/domain/product.dart';
+import 'package:quickpos_register/domain/sale.dart';
+import 'package:quickpos_register/domain/refund.dart';
 import 'package:quickpos_register/domain/shift.dart';
 import 'package:quickpos_register/domain/stock.dart';
 import 'package:quickpos_register/sync/api_client.dart';
@@ -86,6 +88,20 @@ class FakeApi {
     switch ('${req.method} $path') {
       case 'GET /health':
         return ok({'ok': true});
+      case 'GET /v1/sales/lookup':
+        return ok({'sales': [
+          {
+            'id': 'other-1', 'registerId': 'reg-other', 'status': 'completed', 'number': int.parse(req.url.queryParameters['number']!),
+            'createdAt': '2026-12-12T01:00:00.000Z', 'roundingCents': 0, 'totalCents': 1050, 'gstCents': 32,
+            'tillName': 'Bottle shop till', 'staffName': 'Ann',
+            'lines': [
+              {'id': 'ol-1', 'productId': 'cola', 'name': 'Cola', 'quantity': 2, 'unitPriceCents': 350, 'shelfPriceCents': 350, 'costCents': 160, 'gstFree': false},
+              {'id': 'ol-2', 'productId': 'milk', 'name': 'Milk', 'quantity': 1, 'unitPriceCents': 350, 'shelfPriceCents': 350, 'costCents': 260, 'gstFree': true, 'priceNote': null},
+            ],
+            'payments': [{'id': 'op-1', 'tender': 'card', 'amountCents': 1050, 'cardLabel': 'Visa', 'moto': false, 'confirmedManually': false}],
+            'returned': {'ol-1': 1},
+          }
+        ]});
       case 'POST /v1/sync/sales':
         final list = (body()['sales'] as List).cast<Map>();
         if (list.any((s) => badSaleIds.contains(s['id']))) {
@@ -355,6 +371,33 @@ void main() {
     expect(jsonDecode(jsonEncode(s.toSyncJson())), example);
   });
 
+  test('quiet rounds every 10 seconds skip the stock list until a minute passes or something is sent', () async {
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+    await sync.syncNow();
+    expect(api.calls.where((c) => c == 'GET /v1/stock'), hasLength(1));
+    await sync.syncNow();
+    expect(api.calls.where((c) => c == 'GET /v1/stock'), hasLength(1), reason: 'nothing sent, under a minute');
+    await sell('q');
+    await sync.syncNow();
+    expect(api.calls.where((c) => c == 'GET /v1/stock'), hasLength(2), reason: 'a sale went up');
+    expect(SyncService.autoEvery, const Duration(seconds: 10));
+  });
+
+  test('looks up a bill sold on another till, for a return', () async {
+    expect(await sync.lookupBills(7), isNull, reason: 'not connected');
+    await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
+    final found = await sync.lookupBills(7, registerId: 'reg-here');
+    expect(api.calls.last, 'GET /v1/sales/lookup?number=7&excludeRegister=reg-here');
+    final b = found!.single;
+    expect((b.tillName, b.sale.number, b.sale.totalCents, b.sale.staffName), ('Bottle shop till', 7, 1050, 'Ann'));
+    expect(b.sale.lines.map((l) => (l.id, l.quantity)), [('ol-1', 2), ('ol-2', 1)]);
+    expect(b.sale.payments.single.tender, Tender.card);
+    expect(b.returned, {'ol-1': 1});
+    expect(ReturnRequest(b.sale, alreadyReturned: b.returned).returnable(b.sale.lines.first), 1);
+    api.up = false;
+    expect(() => sync.lookupBills(7), throwsA(isA<ApiException>()));
+  });
+
   testWidgets('sync screen connects the till and syncs', (tester) async {
     await tester.runAsync(() async {
       await sell('a');
@@ -374,7 +417,7 @@ void main() {
     await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 300)));
     await tester.pump();
     expect(find.text('Connected and synced.'), findsOneWidget);
-    expect(find.text('Connected to Test Mart.'), findsOneWidget);
+    expect(find.text('Connected to Test Mart. Syncs by itself every 10 seconds.'), findsOneWidget);
     expect(find.text('Waiting to send: 0'), findsOneWidget);
     expect(api.sales, hasLength(1));
   });

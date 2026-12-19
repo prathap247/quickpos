@@ -166,9 +166,15 @@ class SyncService {
 
   // --- running ------------------------------------------------------------
 
-  /// Runs in the background: every [every], plus soon after [nudge].
+  /// How often a healthy till syncs by itself: sales out, prices, members
+  /// and offers in. Stock levels (one larger list) come every [stockEvery].
+  static const autoEvery = Duration(seconds: 10);
+  static const stockEvery = Duration(minutes: 1);
+  DateTime? _lastStock;
+
+  /// Runs in the background: every [autoEvery], plus straight after [nudge].
   /// Failures back off from 30 seconds up to 10 minutes.
-  void start({Duration every = const Duration(seconds: 15)}) {
+  void start({Duration every = const Duration(seconds: 2)}) {
     _timer?.cancel();
     _timer = Timer.periodic(every, (_) {
       if (!_clock().isBefore(_nextRun)) syncNow();
@@ -178,6 +184,19 @@ class SyncService {
   }
 
   void stop() => _timer?.cancel();
+
+  /// Bills with this number on other tills, for a return. Null when this
+  /// till is not connected; throws [ApiException] when the server can't be reached.
+  Future<List<RemoteBill>?> lookupBills(int number, {String? registerId}) async {
+    final c = await config();
+    if (c == null) return null;
+    final client = _clientFor(c.url, c.deviceKey);
+    try {
+      return await client.lookupBills(number, excludeRegister: registerId);
+    } finally {
+      client.close();
+    }
+  }
 
   /// After a failed round wait 30 s, 1, 2, 4, 8 min, then every 10 min,
   /// until a round succeeds or a new bill nudges it.
@@ -217,17 +236,22 @@ class SyncService {
     final client = _clientFor(c.url, c.deviceKey);
     try {
       await _seedCatalogue(client);
+      final sending = ((await db.rawQuery('SELECT COUNT(*) AS n FROM outbox WHERE sent_at IS NULL AND error IS NULL')).first['n'] as int) > 0;
       await _push(client);
       await _pull(client);
       if (members != null) await _pullList('member_cursor', (since) => client.members(since: since, limit: pullLimit), members!.applyFromServer);
       if (offers != null) await _pullList('offer_cursor', (since) => client.offers(since: since, limit: pullLimit), offers!.applyFromServer);
-      final stock = await client.stockLevels();
-      await SqliteStockRepository.applyLevels(db, stock.levels);
-      if (stock.lowStockDefault != null) await _set('low_stock_default', '${stock.lowStockDefault}');
+      // Fresh levels after this till sends sales or stock moves, else once a minute.
+      if (sending || _lastStock == null || !_clock().isBefore(_lastStock!.add(stockEvery))) {
+        final stock = await client.stockLevels();
+        await SqliteStockRepository.applyLevels(db, stock.levels);
+        if (stock.lowStockDefault != null) await _set('low_stock_default', '${stock.lowStockDefault}');
+        _lastStock = _clock();
+      }
       final now = _clock();
       await _set('last_sync', now.toUtc().toIso8601String());
       _failures = 0;
-      _nextRun = now.add(const Duration(minutes: 1));
+      _nextRun = now.add(autoEvery);
       status.value = status.value.copyWith(clearError: true);
     } on ApiException catch (e) {
       _backOff(e.unauthorised ? 'This till is not connected or was blocked. Connect it again.' : e.toString());

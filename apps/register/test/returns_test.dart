@@ -17,6 +17,8 @@ import 'package:quickpos_register/domain/store.dart';
 import 'package:quickpos_register/hardware/hardware.dart';
 import 'package:quickpos_register/receipt/receipt_builder.dart';
 import 'package:quickpos_register/services.dart';
+import 'package:quickpos_register/sync/api_client.dart';
+import 'package:quickpos_register/ui/sales_history_screen.dart';
 
 const cola = Product(id: 'cola', name: 'Cola 1.25L', priceCents: 352, costCents: 160);
 const milk = Product(id: 'milk', name: 'Milk 2L', priceCents: 350, costCents: 260, gstFree: true);
@@ -218,5 +220,41 @@ void main() {
       final p = sales.sales.last.payments.single;
       expect((p.tender, p.amountCents), (Tender.card, -700));
     });
+  });
+
+  testWidgets('a bill from another till can be returned here, net of returns on any till', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final other = Checkout(registerId: 'reg-other');
+    final bill = sold(other, number: 41);
+    final colaLine = bill.lines.firstWhere((l) => l.productId == 'cola');
+    final milkLine = bill.lines.firstWhere((l) => l.productId == 'milk');
+    final sales = MemorySaleRepository();
+    // This till already took one milk back earlier.
+    await sales.save(Checkout(registerId: 'reg-1').refund(
+        ReturnRequest(bill)..set(milkLine, 1), tender: Tender.cash, number: 1));
+    final svc = RegisterServices(
+      products: MemoryProductRepository(demoCatalogue),
+      sales: sales,
+      checkout: Checkout(registerId: 'reg-1'),
+      hardware: HardwareKit(printer: LogReceiptPrinter((_) {})),
+    );
+    await tester.pumpWidget(MaterialApp(
+        home: SaleDetailScreen(
+            services: svc, saleId: bill.id, remote: RemoteBill(bill, {colaLine.id: 1}, 'Bottle shop till'))));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('returned-note')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('return-items')));
+    await tester.pumpAndSettle();
+    // Cola: 2 sold, 1 returned on the other till. Milk: returned here already.
+    expect(find.text('\$3.52 each · sold 2 · returned 1'), findsOneWidget);
+    expect(find.text('\$3.50 each · sold 1 · returned 1'), findsOneWidget);
+    expect(tester.widget<ListTile>(find.byKey(Key('ret-line-${milkLine.id}'))).enabled, isFalse);
+    await tester.tap(find.byKey(Key('ret-plus-${colaLine.id}')));
+    await tester.tap(find.byKey(Key('ret-plus-${colaLine.id}')));
+    await tester.pump();
+    expect(find.text('1'), findsWidgets);
+    expect(tester.widget<Text>(find.byKey(Key('ret-qty-${colaLine.id}'))).data, '1', reason: 'only 1 cola is left to return');
   });
 }

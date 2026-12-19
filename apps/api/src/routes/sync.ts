@@ -154,6 +154,53 @@ export const syncRoutes =
     });
 
     /**
+     * GET /v1/sales/lookup?number=7 — completed bills with this bill number
+     * from any till in the store (last 120 days, newest first), so a till
+     * can take a return for a bill rung up on another till. Each carries
+     * what was already returned per line on other tills (the asking till,
+     * excludeRegister, counts its own refunds, including unsent ones).
+     */
+    app.get('/sales/lookup', async (req, reply) => {
+      const store = storeId(req, reply);
+      if (!store) return;
+      const q = z
+        .object({ number: z.coerce.number().int().min(0).max(2_000_000_000), excludeRegister: z.string().max(64).optional() })
+        .safeParse(req.query);
+      if (!q.success) return reply.code(400).send({ error: 'number is required' });
+      const r = await pool.query<{ sale: Record<string, unknown> }>(
+        `SELECT json_build_object(
+            'id', s.id, 'registerId', s.register_id, 'shiftId', s.shift_id, 'status', s.status, 'number', s.bill_number,
+            'memberId', s.member_id, 'ageVerified', s.age_verified, 'staffName', s.staff_name,
+            'createdAt', to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'roundingCents', s.rounding_cents, 'totalCents', s.total_cents, 'gstCents', s.gst_cents,
+            'tillName', d.name,
+            'lines', (SELECT coalesce(json_agg(json_build_object(
+                'id', l.id, 'productId', l.product_id, 'name', l.name, 'quantity', l.quantity,
+                'unitPriceCents', l.unit_price_cents, 'shelfPriceCents', l.shelf_price_cents, 'costCents', l.cost_cents,
+                'gstFree', l.gst_free, 'priceNote', l.price_note, 'weightGrams', l.weight_grams,
+                'stockProductId', l.stock_product_id, 'stockQuantity', l.stock_quantity) ORDER BY l.id), '[]')
+              FROM sale_lines l WHERE l.sale_id = s.id),
+            'payments', (SELECT coalesce(json_agg(json_build_object(
+                'id', p.id, 'tender', p.tender, 'amountCents', p.amount_cents, 'reference', p.reference,
+                'cardLabel', p.card_label, 'moto', p.moto, 'confirmedManually', p.confirmed_manually) ORDER BY p.id), '[]')
+              FROM payments p WHERE p.sale_id = s.id),
+            'returned', (SELECT coalesce(json_object_agg(x.line_id, x.qty), '{}') FROM (
+                SELECT rl.original_line_id AS line_id, sum(-rl.quantity)::int AS qty
+                  FROM sale_lines rl JOIN sales rs ON rs.id = rl.sale_id
+                 WHERE rs.store_id = s.store_id AND rs.status = 'refund' AND rs.original_sale_id = s.id
+                   AND rl.original_line_id IS NOT NULL AND rs.register_id IS DISTINCT FROM $3
+                 GROUP BY rl.original_line_id) x)
+          ) AS sale
+           FROM sales s LEFT JOIN devices d ON d.id = s.device_id AND d.store_id = s.store_id
+          WHERE s.store_id = $1 AND s.bill_number = $2 AND s.status = 'completed'
+            AND s.created_at > now() - interval '120 days'
+          ORDER BY s.created_at DESC LIMIT 10`,
+        [store, q.data.number, q.data.excludeRegister ?? null],
+      );
+      return { sales: r.rows.map((x) => x.sale) };
+    });
+
+    /**
      * POST /v1/sync/shifts — closed shifts from the register's outbox.
      * Upsert on id, so a resend changes nothing and a later close wins.
      */
