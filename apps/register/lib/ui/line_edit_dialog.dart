@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/money.dart';
 import '../domain/basket.dart';
+import '../domain/scale_barcode.dart';
 import 'theme.dart';
 
 /// Result of editing a basket line. quantity 0 means remove the line.
@@ -56,27 +57,30 @@ class _LineEditDialogState extends State<LineEditDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(children: [
-              Text('Quantity', style: text.titleMedium),
-              const Spacer(),
-              IconButton.filledTonal(
-                key: const Key('qty-minus'),
-                onPressed: _qty > 1 ? () => setState(() => _qty--) : null,
-                icon: const Icon(Icons.remove),
-              ),
-              SizedBox(
-                width: 56,
-                child: Text('$_qty',
-                    key: const Key('qty-value'),
-                    textAlign: TextAlign.center,
-                    style: text.headlineSmall),
-              ),
-              IconButton.filledTonal(
-                key: const Key('qty-plus'),
-                onPressed: () => setState(() => _qty++),
-                icon: const Icon(Icons.add),
-              ),
-            ]),
+            if (widget.line.isWeighed)
+              Text('Weight ${formatKg(widget.line.weightGrams!)}', key: const Key('line-weight'), style: text.titleMedium)
+            else
+              Row(children: [
+                Text('Quantity', style: text.titleMedium),
+                const Spacer(),
+                IconButton.filledTonal(
+                  key: const Key('qty-minus'),
+                  onPressed: _qty > 1 ? () => setState(() => _qty--) : null,
+                  icon: const Icon(Icons.remove),
+                ),
+                SizedBox(
+                  width: 56,
+                  child: Text('$_qty',
+                      key: const Key('qty-value'),
+                      textAlign: TextAlign.center,
+                      style: text.headlineSmall),
+                ),
+                IconButton.filledTonal(
+                  key: const Key('qty-plus'),
+                  onPressed: () => setState(() => _qty++),
+                  icon: const Icon(Icons.add),
+                ),
+              ]),
             const SizedBox(height: 16),
             TextField(
               key: const Key('price-field'),

@@ -4,6 +4,10 @@ import 'product.dart';
 /// A special price for one product: a member offer (members only) or a
 /// daily offer such as near-expiry stock (everyone), with a time window.
 /// An offer never sells below cost: the price is raised to cost if needed.
+///
+/// A multi-buy deal has [buyQuantity] 2 or more: that many items, in any
+/// mix of [productIds], sell for [priceCents] together ("2 for \$5", "any
+/// 6 beers for \$30"). Each set is raised to cover its items' cost.
 class Offer {
   const Offer({
     required this.id,
@@ -15,6 +19,8 @@ class Offer {
     this.endsAt,
     this.active = true,
     this.updatedAt,
+    this.buyQuantity = 1,
+    this.productIds = const [],
   });
 
   final String id;
@@ -30,6 +36,13 @@ class Offer {
   final DateTime? endsAt;
   final bool active;
   final DateTime? updatedAt;
+  final int buyQuantity;
+  final List<String> productIds;
+
+  bool get isMultiBuy => buyQuantity > 1;
+
+  /// Products that count towards a multi-buy.
+  Set<String> get dealProducts => {productId, ...productIds};
 
   bool liveAt(DateTime t) =>
       active && (startsAt == null || !t.isBefore(startsAt!)) && (endsAt == null || t.isBefore(endsAt!));
@@ -43,6 +56,8 @@ class Offer {
         'startsAt': startsAt?.toUtc().toIso8601String(),
         'endsAt': endsAt?.toUtc().toIso8601String(),
         'active': active,
+        if (isMultiBuy) 'buyQuantity': buyQuantity,
+        if (isMultiBuy) 'productIds': dealProducts.toList(),
       };
 
   factory Offer.fromApi(Map<String, dynamic> j) => Offer(
@@ -55,6 +70,8 @@ class Offer {
         endsAt: j['endsAt'] == null ? null : DateTime.parse(j['endsAt'] as String),
         active: j['active'] as bool? ?? true,
         updatedAt: j['updatedAt'] == null ? null : DateTime.parse(j['updatedAt'] as String),
+        buyQuantity: j['buyQuantity'] as int? ?? 1,
+        productIds: [for (final id in (j['productIds'] as List? ?? const [])) id as String],
       );
 }
 
@@ -88,13 +105,24 @@ class Pricer {
   }
 
   final _byProduct = <String, List<Offer>>{};
+  final _deals = <Offer>[];
 
   void replace(Iterable<Offer> offers) {
     _byProduct.clear();
+    _deals.clear();
     for (final o in offers) {
-      (_byProduct[o.productId] ??= []).add(o);
+      if (o.isMultiBuy) {
+        _deals.add(o);
+      } else {
+        (_byProduct[o.productId] ??= []).add(o);
+      }
     }
+    _deals.sort((a, b) => a.id.compareTo(b.id));
   }
+
+  /// Multi-buy deals live at [at] for this customer.
+  List<Offer> dealsAt(DateTime at, {required bool member}) =>
+      [for (final d in _deals) if (d.liveAt(at) && (!d.membersOnly || member)) d];
 
   List<Offer> offersFor(String productId) => _byProduct[productId] ?? const [];
 

@@ -19,6 +19,11 @@ export const ProductInput = z.object({
   reorderAt: z.number().int().min(0).max(1_000_000).nullish(),
   /** 18+ only (alcohol, tobacco): the till asks for an ID check. Left out keeps what the server has. */
   ageRestricted: z.boolean().optional(),
+  /** Priced per kg; stock in grams. Left out keeps what the server has. */
+  soldByWeight: z.boolean().optional(),
+  /** A pack of another product (a carton of singles). Left out keeps what the server has. */
+  packOf: z.string().min(1).max(64).nullish(),
+  packUnits: z.number().int().min(2).max(1000).nullish(),
 });
 export type ProductInput = z.infer<typeof ProductInput>;
 
@@ -33,6 +38,9 @@ interface ProductRow {
   active: boolean;
   reorder_at: number | null;
   age_restricted: boolean;
+  sold_by_weight: boolean;
+  pack_of: string | null;
+  pack_units: number | null;
   updated_at: Date;
   cursor: string;
   barcodes: string[];
@@ -49,6 +57,9 @@ const toJson = (r: ProductRow) => ({
   active: r.active,
   reorderAt: r.reorder_at,
   ageRestricted: r.age_restricted,
+  soldByWeight: r.sold_by_weight,
+  packOf: r.pack_of,
+  packUnits: r.pack_units,
   barcodes: r.barcodes,
   updatedAt: r.updated_at.toISOString(),
 });
@@ -66,19 +77,37 @@ const SELECT = `
 export async function saveProduct(client: pg.PoolClient, store: string, p: ProductInput): Promise<boolean> {
   const owner = await client.query<{ store_id: string }>('SELECT store_id FROM products WHERE id = $1', [p.id]);
   if (owner.rows[0] && owner.rows[0].store_id !== store) return false;
+  // A pack must point at a single in this store (never itself); otherwise it is dropped.
+  let packOf: string | null | undefined = p.packOf === undefined ? undefined : null;
+  if (p.packOf && p.packOf !== p.id && p.packUnits) {
+    const base = await client.query('SELECT 1 FROM products WHERE id = $1 AND store_id = $2 AND pack_of IS NULL', [
+      p.packOf,
+      store,
+    ]);
+    if (base.rowCount) packOf = p.packOf;
+  }
   await client.query(
     `INSERT INTO products (id, store_id, name, category, price_cents, cost_cents, member_price_cents, gst_free, active,
-                           reorder_at, age_restricted, updated_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, COALESCE($12, false), clock_timestamp())
+                           reorder_at, age_restricted, sold_by_weight, pack_of, pack_units, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, COALESCE($12, false), COALESCE($13, false), $14,
+             CASE WHEN $14::text IS NULL THEN NULL ELSE $15::int END, clock_timestamp())
      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category,
        price_cents = EXCLUDED.price_cents, cost_cents = EXCLUDED.cost_cents,
        member_price_cents = EXCLUDED.member_price_cents, gst_free = EXCLUDED.gst_free,
        active = EXCLUDED.active,
        reorder_at = CASE WHEN $11 THEN EXCLUDED.reorder_at ELSE products.reorder_at END,
        age_restricted = COALESCE($12, products.age_restricted),
+       sold_by_weight = COALESCE($13, products.sold_by_weight),
+       pack_of = CASE WHEN $16 THEN EXCLUDED.pack_of ELSE products.pack_of END,
+       pack_units = CASE WHEN $16 THEN EXCLUDED.pack_units ELSE products.pack_units END,
+       previous_cost_cents = CASE WHEN products.cost_cents <> EXCLUDED.cost_cents THEN products.cost_cents
+                                  ELSE products.previous_cost_cents END,
+       cost_changed_at = CASE WHEN products.cost_cents <> EXCLUDED.cost_cents THEN clock_timestamp()
+                              ELSE products.cost_changed_at END,
        updated_at = clock_timestamp()`,
     [p.id, store, p.name, p.category ?? null, p.priceCents, p.costCents, p.memberPriceCents ?? null, p.gstFree, p.active,
-     p.reorderAt ?? null, p.reorderAt !== undefined, p.ageRestricted ?? null],
+     p.reorderAt ?? null, p.reorderAt !== undefined, p.ageRestricted ?? null, p.soldByWeight ?? null, packOf ?? null,
+     p.packUnits ?? null, packOf !== undefined],
   );
   await client.query('DELETE FROM barcodes WHERE product_id = $1', [p.id]);
   for (const code of new Set(p.barcodes)) {

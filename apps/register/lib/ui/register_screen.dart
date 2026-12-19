@@ -9,6 +9,7 @@ import '../data/parked_sale_repository.dart';
 import '../domain/basket.dart';
 import '../domain/offer.dart';
 import '../domain/product.dart';
+import '../domain/scale_barcode.dart';
 import '../domain/sale.dart';
 import '../services.dart';
 import 'checkout_dialogs.dart';
@@ -142,9 +143,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
           final p = await svc.products.byId(l.productId);
           lines.add(p == null
               ? l
-              : (BasketLine.fromProduct(l.lineId, p, PriceChoice(l.autoPriceCents, l.priceNote))
-                ..quantity = l.quantity
-                ..unitPriceCents = l.unitPriceCents));
+              : l.isWeighed
+                  ? (BasketLine.weighed(l.lineId, p,
+                      grams: l.weightGrams!,
+                      labelPriceCents: l.labelPriceCents,
+                      perKg: PriceChoice(l.perKgCents ?? p.priceCents, l.priceNote))
+                    ..unitPriceCents = l.unitPriceCents)
+                  : (BasketLine.fromProduct(l.lineId, p, PriceChoice(l.autoPriceCents, l.priceNote))
+                    ..quantity = l.quantity
+                    ..unitPriceCents = l.unitPriceCents));
         }
         _basket.restore(lines, member: s.member, ageVerified: s.ageVerified);
       }
@@ -210,7 +217,32 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Future<void> _handleCode(String code) async {
     final text = code.trim();
     if (text.isEmpty) return;
-    final byBarcode = await widget.services.products.findByBarcode(text);
+    final products = widget.services.products;
+    final byBarcode = await products.findByBarcode(text);
+    // A price or weight label from a deli or produce scale.
+    if (byBarcode == null) {
+      final label = parseScaleLabel(text, ScaleLabelValue.parse(await widget.services.settings.get('scale_label')));
+      if (label != null) {
+        Product? item;
+        for (final code in scaleItemCodes(label.itemCode)) {
+          item ??= await products.findByBarcode(code);
+        }
+        if (!mounted) return;
+        if (item != null && item.soldByWeight) {
+          _query.clear();
+          _search('');
+          return _add(item, label: label);
+        }
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(
+              content: Text(item == null
+                  ? 'No product with scale code ${label.itemCode}. Add the code as a barcode on a product sold by weight.'
+                  : '${item.name} is not set as sold by weight.')));
+        _queryFocus.requestFocus();
+        return;
+      }
+    }
     final product = byBarcode ??
         (_results.length == 1 && _query.text.trim() == text
             ? _results.first
@@ -248,8 +280,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
   }
 
-  Future<void> _add(Product p) async {
-    final line = _basket.add(p);
+  Future<void> _add(Product p, {ScaleLabel? label}) async {
+    final BasketLine line;
+    if (p.soldByWeight) {
+      final grams = label != null ? label.grams : await askWeight(context, p);
+      if (label == null && grams == null) {
+        _queryFocus.requestFocus();
+        return;
+      }
+      line = _basket.addWeighed(p, grams: grams, labelPriceCents: label?.priceCents);
+    } else {
+      line = _basket.add(p);
+    }
     _query.clear();
     _search('');
     if (p.ageRestricted && !_basket.ageVerified && mounted) {
@@ -738,10 +780,16 @@ class _LineTile extends StatelessWidget {
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('${l.quantity} × ${formatCents(l.unitPriceCents)}'
-              '${l.unitPriceCents != l.shelfPriceCents ? '  (was ${formatCents(l.shelfPriceCents)})' : ''}'),
+          Text(l.isWeighed
+              ? '${formatKg(l.weightGrams!)} @ ${formatCents(l.perKgCents ?? 0)}/kg'
+                  '${l.unitPriceCents != l.shelfPriceCents ? '  (was ${formatCents(l.shelfPriceCents)})' : ''}'
+              : '${l.quantity} × ${formatCents(l.unitPriceCents)}'
+                  '${l.unitPriceCents != l.shelfPriceCents ? '  (was ${formatCents(l.shelfPriceCents)})' : ''}'),
           if (l.priceNote != null && !l.priceOverridden)
             Text(l.priceNote!, key: Key('note-${l.productId}'), style: t.bodySmall?.copyWith(color: profitColor)),
+          if (l.dealNote != null)
+            Text('${l.dealNote}  -${formatCents(l.dealDiscountCents)}',
+                key: Key('deal-${l.productId}'), style: t.bodySmall?.copyWith(color: profitColor)),
           if (showProfit)
             Text(
               'Cost ${formatCents(l.costCents)} · Sell ${formatCents(l.unitPriceCents)} · '

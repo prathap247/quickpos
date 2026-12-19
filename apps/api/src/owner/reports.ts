@@ -143,6 +143,7 @@ export const reportRoutes =
            <label>To <input type="date" name="to" value="${esc(to)}"></label>
            <button type="submit">Show</button>
            <a class="btn" href="/owner/reports?by=${kind}&amp;from=${from}&amp;to=${to}&amp;download=1">Download CSV</a>
+           <a class="btn" href="/owner/accounting?from=${from}&amp;to=${to}">Xero and MYOB export</a>
          </form>
          <div class="tiles">
            <div class="tile"><b>${money(gst.total)}</b><span>Net sales</span></div>

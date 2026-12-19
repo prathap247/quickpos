@@ -129,6 +129,15 @@ Go-live:
 - Owner page **Account**: change email and password. Operator `reset-password` and `change-email` commands.
 - Windows and Android test builds (*windows-latest*, *android-latest* releases), nightly encrypted backup workflow, and a go-live checklist in [docs/deploy.md](docs/deploy.md).
 
+Supermarket and bottle shop essentials:
+
+- **Weighed items**: products "sold by weight" are priced per kg and counted in kg. Scanning a scale label (EAN-13 starting 20 to 29: item code, then price or weight, chosen on Store and printer) adds the item at the label's price; typing or tapping the item asks for the weight. Member prices and offers scale weighed items down.
+- **Cartons and singles**: a product can be a pack of another (carton of 24). Selling a carton takes 24 singles out of stock; deliveries can be received in cartons at the carton cost.
+- **Multi-buy deals**: "2 for $5" or "any 6 beers for $30" across any mix of products, made on the owner page. Sets use the dearest items first and are raised to cover cost. The sale records each line at whole-cent prices so refunds and reports stay right.
+- **Cost changes**: receiving at a new cost shows the margin before and after and offers a price that keeps the old margin (rounded up to end in 9c). The owner page lists every cost change with a suggested price.
+- **Shelf labels** (owner page): A4 sheets of 21 labels (Avery L7160 size) with price, per-kg or pack price, member price and an EAN-13 barcode, filtered by what changed recently.
+- **Accounting export** (owner page, Reports): one journal per day as a Xero manual journal CSV or a debit/credit journal CSV for MYOB, with your account codes.
+
 Not yet: connected card machine (Linkly first), signed installers.
 
 ## Previews on your phone

@@ -1,5 +1,6 @@
 import '../core/money.dart';
 import '../domain/sale.dart';
+import '../domain/scale_barcode.dart';
 import '../domain/store.dart';
 import '../hardware/hardware.dart';
 
@@ -40,7 +41,11 @@ class ReceiptBuilder {
     if (sale.memberName != null) lr('Member: ${sale.memberName}', '');
     for (final l in sale.lines) {
       final name = '${l.name}${l.gstFree ? ' *' : ''}';
-      if (l.quantity == 1 && l.unitPriceCents == l.shelfPriceCents) {
+      if (l.weightGrams != null) {
+        out.add(name.length > width ? name.substring(0, width) : name);
+        final was = l.unitPriceCents != l.shelfPriceCents ? ' (was ${formatCents(l.shelfPriceCents)})' : '';
+        lr('  ${l.quantity < 0 ? '-' : ''}${formatKg(l.weightGrams!)}$was', formatCents(l.totalCents));
+      } else if (l.quantity == 1 && l.unitPriceCents == l.shelfPriceCents) {
         lr(name, formatCents(l.totalCents));
       } else {
         out.add(name.length > width ? name.substring(0, width) : name);

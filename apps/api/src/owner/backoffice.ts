@@ -47,6 +47,10 @@ interface ProductRow {
   active: boolean;
   reorder_at: number | null;
   supplier_id: string | null;
+  sold_by_weight: boolean;
+  pack_of: string | null;
+  pack_units: number | null;
+  pack_name?: string | null;
   barcodes: string[];
 }
 
@@ -61,7 +65,8 @@ export const backOfficeRoutes =
       const q = qs(query.q);
       const show = z.enum(['active', 'hidden']).catch('active').parse(query.show);
       const { rows } = await pool.query<ProductRow>(
-        `SELECT p.*, COALESCE(array_agg(b.code ORDER BY b.code) FILTER (WHERE b.code IS NOT NULL), '{}') AS barcodes
+        `SELECT p.*, (SELECT name FROM products s WHERE s.id = p.pack_of) AS pack_name,
+                COALESCE(array_agg(b.code ORDER BY b.code) FILTER (WHERE b.code IS NOT NULL), '{}') AS barcodes
            FROM products p LEFT JOIN barcodes b ON b.product_id = p.id
           WHERE p.store_id = $1 AND p.active = $3
             AND ($2 = '' OR p.name ILIKE '%' || $2 || '%' OR p.category ILIKE '%' || $2 || '%'
@@ -73,7 +78,8 @@ export const backOfficeRoutes =
         .map((p) => {
           const m = marginBasisPoints(Number(p.price_cents), Number(p.cost_cents), p.gst_free);
           return `<tr><td><a href="/owner/products/edit?id=${encodeURIComponent(p.id)}">${esc(p.name)}</a>
-            ${p.age_restricted ? ' <span class="tag low">18+</span>' : ''}${p.gst_free ? ' <span class="tag">GST-free</span>' : ''}
+            ${p.age_restricted ? ' <span class="tag low">18+</span>' : ''}${p.gst_free ? ' <span class="tag">GST-free</span>' : ''}${p.sold_by_weight ? ' <span class="tag">per kg</span>' : ''}
+            ${p.pack_of ? ` <span class="tag">${p.pack_units} × ${esc(p.pack_name ?? 'single')}</span>` : ''}
             <div class="mute small" style="margin:0">${esc(p.category ?? '')}${p.barcodes.length ? ` · ${esc(p.barcodes.join(', '))}` : ''}</div></td>
             <td class="n">${money(p.price_cents)}</td><td class="n">${p.member_price_cents == null ? '' : money(p.member_price_cents)}</td>
             <td class="n">${money(p.cost_cents)}</td><td class="n ${m != null && m < 0 ? 'bad' : ''}">${pct(m)}</td></tr>`;
@@ -86,7 +92,8 @@ export const backOfficeRoutes =
         `${notice(query.saved ? `Saved ${query.saved}. Tills pick it up at their next sync.` : undefined)}
         <section class="card"><h2>${show === 'active' ? 'Products' : 'Hidden products'} (${rows.length}${rows.length === 500 ? '+' : ''})
           <a class="small" href="/owner/products?show=${show === 'active' ? 'hidden' : 'active'}">${show === 'active' ? 'Show hidden' : 'Show on sale'}</a></h2>
-          <div class="actions" style="margin:0 0 12px"><a class="btn" href="/owner/products/edit">Add product</a></div>
+          <div class="actions" style="margin:0 0 12px"><a class="btn" href="/owner/products/edit">Add product</a>
+            <a class="btn" href="/owner/products/costs">Cost changes</a><a class="btn" href="/owner/labels">Print shelf labels</a></div>
           ${rows.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">Price</th><th class="n">Member</th><th class="n">Cost ex GST</th><th class="n">Margin</th></tr>${list}</table></div>` : '<p class="mute">No products found.</p>'}
         </section>`,
         { action: '/owner/products', q, placeholder: 'Name, category or barcode' },
@@ -111,14 +118,18 @@ export const backOfficeRoutes =
             <label>Cost ex GST<input name="cost" inputmode="decimal" required value="${v(plain(p.cost_cents))}"></label>
             <label>Member price (optional)<input name="memberPrice" inputmode="decimal" value="${v(plain(p.member_price_cents))}"></label>
             <label>Low stock alert at (optional)<input name="reorderAt" type="number" min="0" value="${v(p.reorder_at)}"></label>
+            <label>Pack of (barcode or name of the single)<input name="packOf" maxlength="200" value="${v(p.pack_name ?? '')}"></label>
+            <label>Singles in the pack<input name="packUnits" type="number" min="2" max="1000" value="${v(p.pack_units)}"></label>
             <label>Supplier<select name="supplierId"><option value="">None</option>${suppliers.map((s) => `<option value="${esc(s.id)}"${s.id === p.supplier_id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
           </div>
           <div class="actions">
             <label class="check"><input type="checkbox" name="gstFree" value="1"${p.gst_free ? ' checked' : ''}> GST-free</label>
             <label class="check"><input type="checkbox" name="ageRestricted" value="1"${p.age_restricted ? ' checked' : ''}> 18+ only (ID check)</label>
+            <label class="check"><input type="checkbox" name="soldByWeight" value="1"${p.sold_by_weight ? ' checked' : ''}> Sold by weight (prices and cost per kg)</label>
             <label class="check"><input type="checkbox" name="active" value="1"${p.active === false ? '' : ' checked'}> On sale</label>
             ${needsTick ? '<label class="check bad"><input type="checkbox" name="belowCost" value="1"> Yes, sell below cost</label>' : ''}
           </div>
+          <p class="mute">A pack (carton, six-pack) sells from the single's stock: selling one carton of 24 takes 24 singles off.</p>
           <div class="actions"><button type="submit">Save</button><a class="btn" href="/owner/products">Cancel</a></div>
         </form>`,
       );
@@ -130,7 +141,8 @@ export const backOfficeRoutes =
       const id = qs((req.query as Form).id);
       if (!id) return productForm(o, {});
       const { rows } = await pool.query<ProductRow>(
-        `SELECT p.*, COALESCE(array_agg(b.code ORDER BY b.code) FILTER (WHERE b.code IS NOT NULL), '{}') AS barcodes
+        `SELECT p.*, (SELECT name FROM products s WHERE s.id = p.pack_of) AS pack_name,
+                COALESCE(array_agg(b.code ORDER BY b.code) FILTER (WHERE b.code IS NOT NULL), '{}') AS barcodes
            FROM products p LEFT JOIN barcodes b ON b.product_id = p.id WHERE p.store_id = $1 AND p.id = $2 GROUP BY p.id`,
         [o.storeId, id],
       );
@@ -158,6 +170,10 @@ export const backOfficeRoutes =
         active: f.active === '1',
         reorder_at: reorder,
         supplier_id: f.supplierId || null,
+        sold_by_weight: f.soldByWeight === '1',
+        pack_of: null as string | null,
+        pack_name: f.packOf?.trim() || null,
+        pack_units: f.packUnits?.trim() ? Number(f.packUnits) : null,
         barcodes,
       };
       const redo = (msg: string, tick = false) =>
@@ -166,6 +182,19 @@ export const backOfficeRoutes =
       if (price === undefined || cost === undefined) return redo('Enter the sell price and cost as dollars, like 3.50.');
       if (member === undefined) return redo('Member price must be dollars, like 3.00, or blank.');
       if (reorder != null && !(Number.isInteger(reorder) && reorder >= 0)) return redo('Low stock alert must be a whole number.');
+      if (draft.pack_name) {
+        if (!(Number.isInteger(draft.pack_units) && draft.pack_units! >= 2 && draft.pack_units! <= 1000))
+          return redo('Enter how many singles are in the pack (2 or more).');
+        if (draft.sold_by_weight) return redo('A pack cannot be sold by weight.');
+        const single = await pool.query<{ id: string }>(
+          `SELECT id FROM products WHERE store_id = $1 AND pack_of IS NULL AND id <> $3
+              AND (lower(name) = lower($2) OR id IN (SELECT product_id FROM barcodes WHERE store_id = $1 AND code = $2)) LIMIT 2`,
+          [o.storeId, draft.pack_name, draft.id ?? ''],
+        );
+        if (single.rows.length !== 1)
+          return redo(single.rows.length ? 'More than one product has that name. Use the single\'s barcode.' : 'No single product with that name or barcode.');
+        draft.pack_of = single.rows[0]!.id;
+      }
       const below = isBelowCost(price, cost, draft.gst_free) || (member != null && isBelowCost(member, cost, draft.gst_free));
       if (below && f.belowCost !== '1') return redo('This price is below cost. Tick the box to confirm.', true);
       const id = draft.id ?? randomUUID();
@@ -192,6 +221,9 @@ export const backOfficeRoutes =
           active: draft.active,
           reorderAt: reorder,
           ageRestricted: draft.age_restricted,
+          soldByWeight: draft.sold_by_weight,
+          packOf: draft.pack_of,
+          packUnits: draft.pack_of ? draft.pack_units : null,
         });
         if (!ok) throw new Error('product belongs to another store');
         await client.query(`UPDATE products SET supplier_id = (SELECT id FROM suppliers WHERE id = $2 AND store_id = $3) WHERE id = $1`, [
@@ -219,8 +251,9 @@ export const backOfficeRoutes =
 
     async function offersPage(o: Owner, saved?: string, error?: string, form: Form = {}) {
       const [offers, products] = await Promise.all([
-        pool.query<{ id: string; name: string; price_cents: string; shelf: string; cost_cents: string; label: string; members_only: boolean; starts: string | null; ends: string | null; live: boolean }>(
-          `SELECT o.id, p.name, o.price_cents, p.price_cents AS shelf, p.cost_cents, o.label, o.members_only,
+        pool.query<{ id: string; name: string; price_cents: string; shelf: string; cost_cents: string; label: string; members_only: boolean; starts: string | null; ends: string | null; live: boolean; buy_quantity: number; names: string[] | null }>(
+          `SELECT o.id, p.name, o.price_cents, o.buy_quantity,
+                  (SELECT array_agg(x.name ORDER BY x.name) FROM products x WHERE x.id = ANY(o.product_ids)) AS names, p.price_cents AS shelf, p.cost_cents, o.label, o.members_only,
                   to_char(o.starts_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS starts, to_char(o.ends_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS ends,
                   (o.starts_at IS NULL OR o.starts_at <= now()) AS live
              FROM offers o JOIN products p ON p.id = o.product_id
@@ -232,8 +265,8 @@ export const backOfficeRoutes =
       ]);
       const rows = offers.rows
         .map(
-          (r) => `<tr><td>${esc(r.name)}<div class="mute small" style="margin:0">${esc(r.label)}${r.members_only ? ' · members only' : ''}</div></td>
-          <td class="n">${money(r.price_cents)} <span class="mute">was ${money(r.shelf)}</span></td>
+          (r) => `<tr><td>${r.buy_quantity > 1 ? `Any ${r.buy_quantity}: ${esc((r.names ?? []).join(', '))}` : esc(r.name)}<div class="mute small" style="margin:0">${esc(r.label)}${r.members_only ? ' · members only' : ''}</div></td>
+          <td class="n">${r.buy_quantity > 1 ? `${r.buy_quantity} for ${money(r.price_cents)}` : `${money(r.price_cents)} <span class="mute">was ${money(r.shelf)}</span>`}</td>
           <td>${r.live ? '<span class="ok">On now</span>' : `Starts ${esc(r.starts)}`}</td><td>${esc(r.ends ?? 'No end')}</td>
           <td><form class="inline" method="post" action="/owner/offers/${encodeURIComponent(r.id)}/end"><button class="danger" type="submit">End</button></form></td></tr>`,
         )
@@ -259,6 +292,21 @@ export const backOfficeRoutes =
           <div class="actions"><label class="check"><input type="checkbox" name="membersOnly" value="1"${form.product && form.membersOnly !== '1' ? '' : ' checked'}> Members only</label></div>
           <p class="mute">An offer never sells below cost: a lower price is raised to the lowest price that covers cost. Daily near-expiry offers can also be made on a till.</p>
           <div class="actions"><button type="submit">Save offer</button></div>
+        </form>
+        <form class="card" method="post" action="/owner/offers/multibuy"><h2>New multi-buy deal</h2>
+          <p class="mute">Like "2 for $5" or "any 6 beers for $30". Mix and match: any of the products below count towards the deal.</p>
+          <div class="fields">
+            <label>Buy this many<input name="buy" type="number" min="2" max="99" required value="${esc(form.buy ?? '2')}"></label>
+            <label>For (total incl GST)<input name="price" inputmode="decimal" required value="${form.buy ? v('price') : ''}"></label>
+            <label>Shown on receipt<input name="label" maxlength="60" required value="${esc(form.buy ? (form.label ?? '') : '')}" placeholder="2 for $5"></label>
+            <label>Starts<input name="starts" type="date" value="${form.buy ? v('starts') : ''}"></label>
+            <label>Ends (last day)<input name="ends" type="date" value="${form.buy ? v('ends') : ''}"></label>
+          </div>
+          <div class="fields" style="margin-top:12px"><label>Products, one name or barcode per line, or a category as "category: Beer"
+            <textarea name="products" rows="5" required style="width:100%;margin-top:4px;font:inherit;border:1px solid var(--line);border-radius:8px;padding:8px 10px">${form.buy ? v('products') : ''}</textarea></label></div>
+          <div class="actions"><label class="check"><input type="checkbox" name="membersOnly" value="1"${form.buy && form.membersOnly === '1' ? ' checked' : ''}> Members only</label></div>
+          <p class="mute">A deal never sells below cost: each set is raised to cover the cost of the items in it.</p>
+          <div class="actions"><button type="submit">Save deal</button></div>
         </form>`,
       );
     }
@@ -293,6 +341,8 @@ export const backOfficeRoutes =
         startsAt: await at(starts, 0),
         endsAt: await at(ends, 1),
         active: true,
+        buyQuantity: 1,
+        productIds: [],
       };
       const client = await pool.connect();
       let err: string | null;
@@ -307,6 +357,60 @@ export const backOfficeRoutes =
       const floor = costFloorCents(Number(p.cost_cents), p.gst_free);
       const raised = price < floor ? ` It was below cost, so it sells at ${money(floor)}.` : '';
       return reply.redirect(`/owner/offers?saved=${encodeURIComponent(`Offer saved for ${p.name}.${raised}`)}`, 303);
+    });
+
+    app.post('/owner/offers/multibuy', async (req, reply) => {
+      const o = await guard(pool, req, reply, true);
+      if (!o) return;
+      const f = (req.body ?? {}) as Form;
+      const fail = (msg: string) => offersPage(o, undefined, msg, { ...f, buy: f.buy || '2' });
+      const buy = Number(f.buy);
+      if (!(Number.isInteger(buy) && buy >= 2 && buy <= 99)) return fail('Enter how many to buy (2 to 99).');
+      const price = parseMoney(f.price);
+      if (price === undefined || price <= 0) return fail('Enter the deal price as dollars, like 5.00.');
+      const ids = new Set<string>();
+      for (const raw of (f.products ?? '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean)) {
+        const cat = /^category:\s*(.+)$/i.exec(raw);
+        const found = await pool.query<{ id: string }>(
+          cat
+            ? `SELECT id FROM products WHERE store_id = $1 AND active AND lower(category) = lower($2) AND NOT sold_by_weight LIMIT 200`
+            : `SELECT id FROM products WHERE store_id = $1 AND active AND NOT sold_by_weight
+                 AND (lower(name) = lower($2) OR id IN (SELECT product_id FROM barcodes WHERE store_id = $1 AND code = $2)) LIMIT 2`,
+          [o.storeId, cat ? cat[1]!.trim() : raw],
+        );
+        if (found.rows.length === 0) return fail(`Nothing found for "${raw}".`);
+        if (!cat && found.rows.length > 1) return fail(`More than one product is called "${raw}". Use its barcode.`);
+        for (const r of found.rows) ids.add(r.id);
+      }
+      if (ids.size === 0) return fail('List at least one product.');
+      if (ids.size > 200) return fail('A deal can cover up to 200 products.');
+      const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().catch(undefined);
+      const at = async (d: string | undefined, addDays: number) =>
+        d ? (await pool.query<{ t: Date }>(`SELECT (($1::date + $3::int)::timestamp AT TIME ZONE $2) AS t`, [d, o.tz, addDays])).rows[0]!.t.toISOString() : null;
+      const list = [...ids];
+      const offer = {
+        id: randomUUID(),
+        productId: list[0]!,
+        productIds: list,
+        buyQuantity: buy,
+        priceCents: price,
+        label: (f.label ?? '').trim() || `${buy} for ${money(price)}`,
+        membersOnly: f.membersOnly === '1',
+        startsAt: await at(date.parse(f.starts || undefined), 0),
+        endsAt: await at(date.parse(f.ends || undefined), 1),
+        active: true,
+      };
+      const client = await pool.connect();
+      let err: string | null;
+      try {
+        await client.query('BEGIN');
+        err = await saveOffer(client, o.storeId, offer);
+        await client.query(err ? 'ROLLBACK' : 'COMMIT');
+      } finally {
+        client.release();
+      }
+      if (err) return fail(err);
+      return reply.redirect(`/owner/offers?saved=${encodeURIComponent(`Deal saved: ${offer.label} on ${list.length} product${list.length === 1 ? '' : 's'}.`)}`, 303);
     });
 
     app.post('/owner/offers/:id/end', async (req, reply) => {

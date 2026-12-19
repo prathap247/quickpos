@@ -30,11 +30,11 @@ const defaultLowStock = 5;
 /// lines put it back).
 List<StockMove> movesForSale(CompletedSale sale) => [
       for (final l in sale.lines)
-        if (l.quantity != 0)
+        if (l.stockQty != 0)
           StockMove(
             id: 'sm-${l.id}',
-            productId: l.productId,
-            quantity: -l.quantity,
+            productId: l.stockProduct,
+            quantity: -l.stockQty,
             reason: sale.isRefund ? StockReason.refund : StockReason.sale,
             refId: sale.id,
             createdAt: sale.createdAt,

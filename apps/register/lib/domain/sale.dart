@@ -65,19 +65,43 @@ class SaleLineRecord {
     required this.gstFree,
     this.originalLineId,
     this.priceNote,
+    this.weightGrams,
+    this.stockProductId,
+    this.stockQuantity,
   });
 
-  factory SaleLineRecord.fromBasket(String id, BasketLine l) => SaleLineRecord(
-        id: id,
-        productId: l.productId,
-        name: l.name,
-        quantity: l.quantity,
-        unitPriceCents: l.unitPriceCents,
-        shelfPriceCents: l.shelfPriceCents,
-        costCents: l.costCents,
-        gstFree: l.gstFree,
-        priceNote: l.priceOverridden ? null : l.priceNote,
-      );
+  /// The records for one basket line. A multi-buy discount is spread over
+  /// the line's units in whole cents, so a line can become two records
+  /// (say 2 at \$2.50 and 1 at \$2.49); each takes an id from [newId].
+  static List<SaleLineRecord> fromBasket(String Function() newId, BasketLine l) {
+    SaleLineRecord rec(int qty, int unit, String? note) => SaleLineRecord(
+          id: newId(),
+          productId: l.productId,
+          name: l.name,
+          quantity: qty,
+          unitPriceCents: unit,
+          shelfPriceCents: l.shelfPriceCents,
+          costCents: l.costCents,
+          gstFree: l.gstFree,
+          priceNote: note,
+          weightGrams: l.weightGrams,
+          stockProductId: l.stockProductId == l.productId ? null : l.stockProductId,
+          stockQuantity: l.isWeighed
+              ? l.weightGrams! * qty
+              : l.stockUnitsEach == 1
+                  ? null
+                  : qty * l.stockUnitsEach,
+        );
+    final note = l.priceOverridden ? null : l.priceNote;
+    if (l.dealDiscountCents <= 0) return [rec(l.quantity, l.unitPriceCents, note)];
+    final total = l.totalCents;
+    final base = total ~/ l.quantity;
+    final extra = total - base * l.quantity;
+    return [
+      rec(l.quantity - extra, base, l.dealNote),
+      if (extra > 0) rec(extra, base + 1, l.dealNote),
+    ];
+  }
 
   final String id;
   final String productId;
@@ -93,6 +117,17 @@ class SaleLineRecord {
 
   /// Why it sold below the shelf price: "Member price" or an offer label.
   final String? priceNote;
+
+  /// A weighed item's weight (its quantity is 1, or -1 when refunded).
+  final int? weightGrams;
+
+  /// Set when the line moves another product's stock (a pack moves its
+  /// single) or a different amount (grams): signed like [quantity].
+  final String? stockProductId;
+  final int? stockQuantity;
+
+  String get stockProduct => stockProductId ?? productId;
+  int get stockQty => stockQuantity ?? quantity;
 
   int get totalCents => unitPriceCents * quantity;
 }
@@ -179,6 +214,9 @@ class CompletedSale {
               'gstFree': l.gstFree,
               if (l.originalLineId != null) 'originalLineId': l.originalLineId,
               if (l.priceNote != null) 'priceNote': l.priceNote,
+              if (l.weightGrams != null) 'weightGrams': l.weightGrams,
+              if (l.stockProductId != null) 'stockProductId': l.stockProductId,
+              if (l.stockQuantity != null) 'stockQuantity': l.stockQuantity,
             }
         ],
         'payments': [

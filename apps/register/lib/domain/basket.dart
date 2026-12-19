@@ -22,7 +22,13 @@ class BasketLine {
     this.priceNote,
     this.product,
     this.ageRestricted = false,
-  }) : autoPriceCents = autoPriceCents ?? unitPriceCents;
+    this.weightGrams,
+    this.labelPriceCents,
+    this.perKgCents,
+    String? stockProductId,
+    this.stockUnitsEach = 1,
+  })  : autoPriceCents = autoPriceCents ?? unitPriceCents,
+        stockProductId = stockProductId ?? productId;
 
   factory BasketLine.fromProduct(String lineId, Product p, [PriceChoice? price]) => BasketLine(
         lineId: lineId,
@@ -35,7 +41,33 @@ class BasketLine {
         priceNote: price?.note,
         product: p,
         ageRestricted: p.ageRestricted,
+        stockProductId: p.stockProductId,
+        stockUnitsEach: p.stockUnitsEach,
       );
+
+  /// A weighed item: [grams] of a product priced per kg, or a scale label
+  /// carrying the price ([labelPriceCents]). Quantity stays 1.
+  factory BasketLine.weighed(String lineId, Product p,
+      {required int grams, int? labelPriceCents, PriceChoice? perKg}) {
+    final choice = perKg ?? PriceChoice(p.priceCents);
+    final shelf = labelPriceCents ?? weighedPrice(p.priceCents, grams);
+    final price = weighedLinePrice(p, grams, labelPriceCents, choice);
+    return BasketLine(
+      lineId: lineId,
+      productId: p.id,
+      name: p.name,
+      shelfPriceCents: shelf,
+      costCents: weighedPrice(p.costCents, grams),
+      gstFree: p.gstFree,
+      unitPriceCents: price,
+      priceNote: price < shelf ? choice.note : null,
+      product: p,
+      ageRestricted: p.ageRestricted,
+      weightGrams: grams,
+      labelPriceCents: labelPriceCents,
+      perKgCents: choice.priceCents,
+    );
+  }
 
   /// Saved with a parked sale.
   Map<String, Object?> toJson() => {
@@ -50,6 +82,11 @@ class BasketLine {
         'priceNote': priceNote,
         'quantity': quantity,
         'ageRestricted': ageRestricted,
+        if (weightGrams != null) 'weightGrams': weightGrams,
+        if (labelPriceCents != null) 'labelPriceCents': labelPriceCents,
+        if (perKgCents != null) 'perKgCents': perKgCents,
+        'stockProductId': stockProductId,
+        'stockUnitsEach': stockUnitsEach,
       };
 
   factory BasketLine.fromJson(Map<String, dynamic> j) => BasketLine(
@@ -64,6 +101,11 @@ class BasketLine {
         priceNote: j['priceNote'] as String?,
         quantity: j['quantity'] as int,
         ageRestricted: j['ageRestricted'] as bool? ?? false,
+        weightGrams: j['weightGrams'] as int?,
+        labelPriceCents: j['labelPriceCents'] as int?,
+        perKgCents: j['perKgCents'] as int?,
+        stockProductId: j['stockProductId'] as String?,
+        stockUnitsEach: j['stockUnitsEach'] as int? ?? 1,
       );
 
   final String lineId;
@@ -85,12 +127,34 @@ class BasketLine {
   final Product? product;
   final bool ageRestricted;
 
+  /// A weighed line's weight; null for items sold by the unit.
+  final int? weightGrams;
+
+  /// The price printed on a scale label, when the item came with one.
+  final int? labelPriceCents;
+
+  /// The per-kg price used, for the basket and receipt.
+  int? perKgCents;
+
+  /// What this line takes out of stock: a pack moves its single's stock.
+  final String stockProductId;
+  final int stockUnitsEach;
+
+  bool get isWeighed => weightGrams != null;
+
+  /// Taken off by a multi-buy deal, across this line's units. Worked out
+  /// by the basket whenever it changes.
+  int dealDiscountCents = 0;
+
+  /// The deal's label, like "2 for \$5".
+  String? dealNote;
+
   /// Changed by hand at the till.
   bool get priceOverridden => unitPriceCents != autoPriceCents;
 
   /// Saving against the shelf price, for the receipt.
-  int get savingCents => (shelfPriceCents - unitPriceCents) * quantity;
-  int get totalCents => unitPriceCents * quantity;
+  int get savingCents => (shelfPriceCents - unitPriceCents) * quantity + dealDiscountCents;
+  int get totalCents => unitPriceCents * quantity - dealDiscountCents;
   int get totalCostCents => costCents * quantity;
   int get exGstTotalCents => exGst(totalCents, gstFree: gstFree);
   int get profitCents => exGstTotalCents - totalCostCents;
@@ -98,6 +162,17 @@ class BasketLine {
       priceCents: unitPriceCents, costCents: costCents, gstFree: gstFree);
   bool get belowCost => isBelowCost(
       priceCents: unitPriceCents, costCents: costCents, gstFree: gstFree);
+}
+
+/// [perKgCents] for [grams], to the nearest cent.
+int weighedPrice(int perKgCents, int grams) => roundDiv(perKgCents * grams, 1000);
+
+/// A weighed line's price at [choice] per kg. A scale label's price is kept
+/// at the shelf price and scaled down for a member price or offer.
+int weighedLinePrice(Product p, int grams, int? labelPriceCents, PriceChoice choice) {
+  if (labelPriceCents == null) return weighedPrice(choice.priceCents, grams);
+  if (choice.priceCents >= p.priceCents || p.priceCents == 0) return labelPriceCents;
+  return roundDiv(labelPriceCents * choice.priceCents, p.priceCents);
 }
 
 /// The sale being rung up on the register.
@@ -140,11 +215,73 @@ class Basket extends ChangeNotifier {
       final p = l.product;
       if (p == null || l.priceOverridden) continue;
       final c = _priceOf(p);
-      l.unitPriceCents = c.priceCents;
-      l.autoPriceCents = c.priceCents;
-      l.priceNote = c.note;
+      if (l.isWeighed) {
+        final price = weighedLinePrice(p, l.weightGrams!, l.labelPriceCents, c);
+        l.unitPriceCents = price;
+        l.autoPriceCents = price;
+        l.perKgCents = c.priceCents;
+        l.priceNote = price < l.shelfPriceCents ? c.note : null;
+      } else {
+        l.unitPriceCents = c.priceCents;
+        l.autoPriceCents = c.priceCents;
+        l.priceNote = c.note;
+      }
     }
+    _changed();
+  }
+
+  /// Every change: work out multi-buy deals again, then tell the screen.
+  void _changed() {
+    _applyDeals();
     notifyListeners();
+  }
+
+  /// Multi-buy deals. Units of the deal's products (not weighed, not
+  /// priced by hand) are grouped into sets, dearest first, and each set
+  /// sells for the deal price, raised to cover the set's cost. A line
+  /// takes part in one deal at most.
+  void _applyDeals() {
+    for (final l in _lines) {
+      l.dealDiscountCents = 0;
+      l.dealNote = null;
+    }
+    final used = <String>{};
+    for (final d in pricer.dealsAt(_clock(), member: _member != null)) {
+      final products = d.dealProducts;
+      final units = [
+        for (final l in _lines)
+          if (!used.contains(l.lineId) && !l.isWeighed && !l.priceOverridden && products.contains(l.productId))
+            for (var i = 0; i < l.quantity; i++) l
+      ];
+      final n = d.buyQuantity;
+      if (units.length < n) continue;
+      final order = [for (var i = 0; i < units.length; i++) i]
+        ..sort((a, b) {
+          final c = units[b].unitPriceCents.compareTo(units[a].unitPriceCents);
+          return c != 0 ? c : a.compareTo(b);
+        });
+      final sorted = [for (final i in order) units[i]];
+      final touched = <BasketLine>{};
+      for (var s = 0; s + n <= sorted.length; s += n) {
+        final set = sorted.sublist(s, s + n);
+        final sum = set.fold(0, (a, l) => a + l.unitPriceCents);
+        final floor = set.fold(0, (a, l) => a + costFloorCents(l.costCents, gstFree: l.gstFree));
+        final price = d.priceCents > floor ? d.priceCents : floor;
+        final discount = sum - price;
+        if (discount <= 0 || sum <= 0) continue;
+        var left = discount;
+        for (var i = 0; i < set.length; i++) {
+          final share = i == set.length - 1 ? left : discount * set[i].unitPriceCents ~/ sum;
+          set[i].dealDiscountCents += share;
+          left -= share;
+          touched.add(set[i]);
+        }
+      }
+      for (final l in touched) {
+        l.dealNote = d.label;
+        used.add(l.lineId);
+      }
+    }
   }
 
   /// Puts a parked sale back.
@@ -154,7 +291,7 @@ class Basket extends ChangeNotifier {
       ..addAll(lines);
     _member = member;
     this.ageVerified = ageVerified;
-    notifyListeners();
+    _changed();
   }
 
   /// Saving against shelf prices on this sale.
@@ -164,43 +301,61 @@ class Basket extends ChangeNotifier {
   int get itemCount => _lines.fold(0, (s, l) => s + l.quantity);
 
   /// Adds a product. Scanning the same product again adds one to the
-  /// existing line, unless that line's price was edited by hand.
+  /// existing line, unless that line's price was edited by hand. A product
+  /// sold by weight needs [addWeighed].
   BasketLine add(Product p) {
+    if (p.soldByWeight) throw ArgumentError('${p.name} is sold by weight');
     for (final l in _lines) {
       if (l.productId == p.id && !l.priceOverridden) {
         l.quantity += 1;
-        notifyListeners();
+        _changed();
         return l;
       }
     }
     final line = BasketLine.fromProduct(_newId(), p, _priceOf(p));
     _lines.add(line);
-    notifyListeners();
+    _changed();
     return line;
   }
 
+  /// Adds a weighed item as its own line: [grams] from the scale or typed
+  /// in, or a scale label's price (the weight then follows from the
+  /// per-kg price).
+  BasketLine addWeighed(Product p, {int? grams, int? labelPriceCents}) {
+    if (!p.soldByWeight) throw ArgumentError('${p.name} is not sold by weight');
+    final g = grams ?? (labelPriceCents != null && p.priceCents > 0 ? roundDiv(labelPriceCents * 1000, p.priceCents) : null);
+    if (g == null || g <= 0) throw ArgumentError('a weighed item needs its weight or label price');
+    final line = BasketLine.weighed(_newId(), p, grams: g, labelPriceCents: labelPriceCents, perKg: _priceOf(p));
+    _lines.add(line);
+    _changed();
+    return line;
+  }
+
+  /// A weighed line's quantity stays 1; 0 removes it.
   void setQuantity(String lineId, int quantity) {
     if (quantity <= 0) return remove(lineId);
-    _find(lineId).quantity = quantity;
-    notifyListeners();
+    final l = _find(lineId);
+    if (l.isWeighed) return;
+    l.quantity = quantity;
+    _changed();
   }
 
   void setUnitPrice(String lineId, int priceCents) {
     if (priceCents < 0) throw ArgumentError.value(priceCents, 'priceCents');
     _find(lineId).unitPriceCents = priceCents;
-    notifyListeners();
+    _changed();
   }
 
   void remove(String lineId) {
     _lines.removeWhere((l) => l.lineId == lineId);
-    notifyListeners();
+    _changed();
   }
 
   void clear() {
     _lines.clear();
     _member = null;
     ageVerified = false;
-    notifyListeners();
+    _changed();
   }
 
   BasketLine _find(String id) => _lines.firstWhere((l) => l.lineId == id);

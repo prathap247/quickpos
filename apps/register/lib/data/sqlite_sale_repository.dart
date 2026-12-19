@@ -33,6 +33,9 @@ class SqliteSaleRepository implements SaleRepository {
             'cost_cents': l.costCents, 'gst_free': l.gstFree ? 1 : 0,
             'original_line_id': l.originalLineId,
             'price_note': l.priceNote,
+            'weight_grams': l.weightGrams,
+            'stock_product_id': l.stockProductId,
+            'stock_quantity': l.stockQuantity,
           });
         }
         for (final p in sale.payments) {
@@ -110,6 +113,9 @@ class SqliteSaleRepository implements SaleRepository {
             gstFree: (l['gst_free'] as int) == 1,
             originalLineId: l['original_line_id'] as String?,
             priceNote: l['price_note'] as String?,
+            weightGrams: l['weight_grams'] as int?,
+            stockProductId: l['stock_product_id'] as String?,
+            stockQuantity: l['stock_quantity'] as int?,
           )
       ],
       payments: [
