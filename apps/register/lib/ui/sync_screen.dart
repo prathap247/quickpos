@@ -174,7 +174,7 @@ class _SyncScreenState extends State<SyncScreen> {
                       ? 'Offline. Will keep trying. ${s.error}'
                       : s.running
                           ? 'Syncing…'
-                          : 'Connected to ${c?.storeName.isNotEmpty == true ? c!.storeName : 'the server'}.',
+                          : 'Connected to ${c?.storeName.isNotEmpty == true ? c!.storeName : 'the server'}. Syncs by itself every 10 seconds.',
               key: const Key('sync-state'),
               style: t.titleMedium?.copyWith(color: s.error != null ? lossColor : null),
             ),

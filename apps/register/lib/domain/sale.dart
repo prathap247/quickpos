@@ -247,6 +247,55 @@ class CompletedSale {
 
   String toSyncPayload() => jsonEncode(toSyncJson());
 
+  /// A sale as the server sends it back (GET /v1/sales/lookup): the sync
+  /// shape plus its totals. Cash tendered and change are not kept there.
+  factory CompletedSale.fromSyncJson(Map<String, dynamic> j) {
+    int i(Object? v) => (v as num?)?.toInt() ?? 0;
+    return CompletedSale(
+      id: j['id'] as String,
+      number: i(j['number']),
+      registerId: j['registerId'] as String,
+      shiftId: j['shiftId'] as String?,
+      status: j['status'] == 'refund' ? SaleStatus.refund : SaleStatus.completed,
+      createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
+      memberId: j['memberId'] as String?,
+      ageVerified: j['ageVerified'] == true,
+      staffName: j['staffName'] as String?,
+      roundingCents: i(j['roundingCents']),
+      totalCents: i(j['totalCents']),
+      gstCents: i(j['gstCents']),
+      lines: [
+        for (final l in (j['lines'] as List).cast<Map<String, dynamic>>())
+          SaleLineRecord(
+            id: l['id'] as String,
+            productId: l['productId'] as String,
+            name: l['name'] as String,
+            quantity: i(l['quantity']),
+            unitPriceCents: i(l['unitPriceCents']),
+            shelfPriceCents: i(l['shelfPriceCents']),
+            costCents: i(l['costCents']),
+            gstFree: l['gstFree'] == true,
+            priceNote: l['priceNote'] as String?,
+            weightGrams: (l['weightGrams'] as num?)?.toInt(),
+            stockProductId: l['stockProductId'] as String?,
+            stockQuantity: (l['stockQuantity'] as num?)?.toInt(),
+          )
+      ],
+      payments: [
+        for (final p in (j['payments'] as List? ?? const []).cast<Map<String, dynamic>>())
+          SalePayment(
+            id: p['id'] as String,
+            tender: Tender.values.firstWhere((t) => t.name == p['tender'], orElse: () => Tender.cash),
+            amountCents: i(p['amountCents']),
+            reference: p['reference'] as String?,
+            cardLabel: p['cardLabel'] as String?,
+            moto: p['moto'] == true,
+            confirmedManually: p['confirmedManually'] == true,
+          )
+      ],
+    );
+  }
+
   static String _isoWithOffset(DateTime t) {
     final local = t.toLocal();
     final off = local.timeZoneOffset;
