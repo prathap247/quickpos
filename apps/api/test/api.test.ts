@@ -765,4 +765,68 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual((await pool.query(`SELECT alert_emails FROM stores WHERE id = 'shop3'`)).rows[0].alert_emails, []);
     assert.deepEqual(await runDueAlerts(pool, mailer, undefined, new Date('2026-12-22T08:00:00+11:00')), []);
   });
+  test('owner Today page: live totals, tills right now, last week, cashier speed', async () => {
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    await createStore(pool, { storeId: 'shop4', storeName: 'Live Mart', ownerEmail: 'live@test.example', ownerName: 'Lee', password: 'live pass 66' });
+    await pool.query(`UPDATE stores SET timezone = 'Australia/Sydney' WHERE id = 'shop4'`);
+    const key4 = newDeviceKey();
+    await pool.query(`INSERT INTO devices (id, store_id, name, key_hash) VALUES ('dev4', 'shop4', 'Front till', $1)`, [hashKey(key4)]);
+    const till = { authorization: `Bearer ${key4}` };
+    let r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'live@test.example', password: 'live pass 66' }) });
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    let n = 0;
+    const bill = (staff: [string, string] | null, at: string, seconds: number | null, cents: number, qty = 1) => ({
+      id: `live-${++n}`, registerId: 'reg-live', status: 'completed', createdAt: at,
+      ...(staff ? { staffId: staff[0], staffName: staff[1] } : {}),
+      ...(seconds != null ? { startedAt: new Date(new Date(at).getTime() - seconds * 1000).toISOString() } : {}),
+      lines: [{ id: `ll-${n}`, productId: 'x', name: 'Thing', quantity: qty, unitPriceCents: cents, shelfPriceCents: cents, costCents: 1, gstFree: false }],
+      payments: [{ id: `lp-${n}`, tender: 'cash', amountCents: cents * qty }],
+    });
+    const sam: [string, string] = ['s-sam', 'Sam'];
+    const ann: [string, string] = ['s-ann', 'Ann'];
+    const sales = [
+      bill(sam, ago(3), 40, 500, 2),
+      bill(sam, ago(4), 60, 300),
+      bill(sam, ago(5), 50, 200),
+      bill(sam, ago(6), 3600, 100), // left open an hour: not counted in speed
+      bill(ann, ago(2), 90, 1000),
+      bill(ann, ago(7), 120, 1000),
+      bill(null, ago(8), null, 700), // an older till: no cashier
+      bill(sam, ago(7 * 24 * 60 + 5), 30, 2000), // same time last week
+    ];
+    r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: till, payload: { sales } });
+    assert.equal(r.statusCode, 200, r.body);
+    const row = (await pool.query(`SELECT staff_name, device_id, started_at IS NOT NULL AS timed FROM sales WHERE id = 'live-1'`)).rows[0];
+    assert.deepEqual(row, { staff_name: 'Sam', device_id: 'dev4', timed: true });
+
+    assert.equal((await app.inject({ url: '/owner/today' })).statusCode, 303, 'signed out goes to sign-in');
+    r = await app.inject({ url: '/owner/today', headers: { cookie } });
+    assert.equal(r.statusCode, 200);
+    const html = r.body;
+    assert.match(html, /http-equiv="refresh" content="60"/);
+    assert.match(html, /aria-current="page">Today</);
+    // Today: 1000 + 300 + 200 + 100 + 1000 + 1000 + 700 = $43.00 from 7 customers; last week $20.00.
+    assert.match(html, /\$43\.00 <small class="ok">▲ 115%<\/small><\/b><span>Sales so far/);
+    assert.match(html, /<b>7 <small class="ok">▲ 600%<\/small><\/b><span>Customers/);
+    assert.match(html, /\$6\.14<\/b><span>Average bill/);
+    assert.match(html, /<b>Front till<\/b><\/td>\s*<td>Ann<\/td>/, 'till shows its name and the latest cashier');
+    assert.match(html, /tag live">Serving/);
+    // Sam: 4 bills, speed from 3 (40s, 50s, 60s): usual 50s, quickest 40s. Ann: 90s and 120s.
+    assert.match(html, /<b>Sam<\/b> <span class="tag live">Fastest<\/span><\/td>\s*<td class="n">4<\/td>\s*<td class="n">50s<div class="mute small" style="margin:0">from 3 bills<\/div><\/td>\s*<td class="n">40s<\/td>/);
+    assert.match(html, /<b>Ann<\/b><\/td>\s*<td class="n">2<\/td>\s*<td class="n">1m 45s<\/td>\s*<td class="n">1m 30s<\/td>/);
+    assert.doesNotMatch(html, /Unknown/, 'bills without a cashier stay out of speed');
+
+    r = await app.inject({ url: '/owner/today?period=7', headers: { cookie } });
+    assert.match(r.body, /<b>Sam<\/b>[^]*?<td class="n">4<\/td>/, 'last week is outside the 7 days that end today');
+    r = await app.inject({ url: '/owner/today?period=28', headers: { cookie } });
+    assert.match(r.body, /<b>Sam<\/b>[^]*?<td class="n">5<\/td>/);
+    r = await app.inject({ url: '/owner/today?period=bogus', headers: { cookie } });
+    assert.equal(r.statusCode, 200);
+    // Another store's owner sees none of it.
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'corner@test.example', password: 'corner pass 5' }) });
+    r = await app.inject({ url: '/owner/today', headers: { cookie: String(r.headers['set-cookie']).split(';')[0]! } });
+    assert.doesNotMatch(r.body, /Front till|<b>Sam<\/b>/);
+  });
 });

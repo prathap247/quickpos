@@ -101,11 +101,39 @@ void main() {
   });
 
   test('sync payload matches the shared example the API test posts', () {
-    final b = Basket()..add(cola)..add(milk)..add(cola);
-    final json = checkout().cashSale(b, tenderedCents: 2000, number: 7).toSyncJson()
-      ..['createdAt'] = '2026-12-12T09:30:00.000+11:00'; // machine time zone varies
+    final b = Basket(clock: () => DateTime(2026, 12, 12, 9, 29, 15))..add(cola)..add(milk)..add(cola);
+    final json = checkout().cashSale(b, tenderedCents: 2000, number: 7, staffId: 'st-1', staffName: 'Sam').toSyncJson();
+    expect(json['startedAt'], isNotNull);
+    // Machine time zone varies.
+    json['createdAt'] = '2026-12-12T09:30:00.000+11:00';
+    json['startedAt'] = '2026-12-12T09:29:15.000+11:00';
     final example = jsonDecode(
         File('../../packages/core-spec/sync-sale.example.json').readAsStringSync());
     expect(jsonDecode(jsonEncode(json)), example);
+  });
+
+  test('a bill remembers who served it and when its first item was scanned', () {
+    var t = DateTime(2026, 12, 12, 9, 0);
+    final b = Basket(clock: () => t);
+    expect(b.startedAt, isNull);
+    b.add(cola);
+    t = t.add(const Duration(seconds: 20));
+    b.add(milk);
+    expect(b.startedAt, DateTime(2026, 12, 12, 9, 0), reason: 'the first scan starts the clock');
+    b.remove(b.lines.first.lineId);
+    b.remove(b.lines.first.lineId);
+    expect(b.startedAt, isNull, reason: 'an emptied basket starts again');
+    b.add(cola);
+    expect(b.startedAt, t);
+    final sale = Checkout(registerId: 'r', clock: () => t.add(const Duration(seconds: 45)))
+        .cashSale(b, tenderedCents: 500, number: 1, staffId: 'st-2', staffName: 'Ann');
+    expect(sale.createdAt.difference(sale.startedAt!), const Duration(seconds: 45));
+    expect(sale.toSyncJson()['staffName'], 'Ann');
+    b.clear();
+    expect(b.startedAt, isNull);
+    final lines = [BasketLine.fromProduct('x', cola)];
+    t = t.add(const Duration(minutes: 30));
+    b.restore(lines);
+    expect(b.startedAt, t, reason: 'a recalled bill counts from when it came back');
   });
 }

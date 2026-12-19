@@ -464,7 +464,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
           onComplete: (plan) async {
             final s = svc.checkout.sale(_basket, plan,
                 number: await svc.sales.nextNumber(),
-                shiftId: widget.session?.shift.id);
+                shiftId: widget.session?.shift.id,
+                staffId: widget.session?.staff.id,
+                staffName: widget.session?.staff.name);
             await svc.sales.save(s);
             svc.sync?.nudge();
             final receipt = svc.receipts.build(s);

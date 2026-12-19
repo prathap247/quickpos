@@ -35,12 +35,13 @@ export async function guard(pool: pg.Pool, req: FastifyRequest, reply: FastifyRe
   return o;
 }
 
-export const shell = (o: Owner, on: NavItem, title: string, body: string, search?: { action: string; q: string; placeholder: string }) =>
+export const shell = (o: Owner, on: NavItem, title: string, body: string, search?: { action: string; q: string; placeholder: string }, refreshSeconds?: number) =>
   page(
     `${title} · ${o.storeName}`,
     `<header><h1>${esc(o.storeName)}</h1>${nav(on)}
       ${search ? `<form method="get" action="${search.action}"><input type="search" name="q" value="${esc(search.q)}" placeholder="${esc(search.placeholder)}" aria-label="${esc(search.placeholder)}"> <button class="ghost" type="submit">Search</button></form>` : ''}
       ${signOut(o)}</header><main>${body}</main>`,
+    refreshSeconds,
   );
 
 export const like = (q: string) => q.replace(/[\\%_]/g, (c) => '\\' + c);

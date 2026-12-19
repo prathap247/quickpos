@@ -52,6 +52,10 @@ export const SaleInput = z.object({
   memberId: z.string().max(64).nullish(),
   /** The cashier checked ID for an 18+ item. */
   ageVerified: z.boolean().default(false),
+  /** Who served the customer, and when the first item went on the bill. */
+  staffId: z.string().max(64).nullish(),
+  staffName: z.string().max(100).nullish(),
+  startedAt: z.iso.datetime({ offset: true }).nullish(),
 });
 export type SaleInput = z.infer<typeof SaleInput>;
 
@@ -100,10 +104,12 @@ export const syncRoutes =
           const t = saleTotals(s);
           const ins = await client.query(
             `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at,
-                                original_sale_id, approved_by, member_id, age_verified, bill_number)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (id) DO NOTHING`,
+                                original_sale_id, approved_by, member_id, age_verified, bill_number,
+                                staff_id, staff_name, started_at, device_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON CONFLICT (id) DO NOTHING`,
             [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt,
-             s.originalSaleId ?? null, s.approvedBy ?? null, s.memberId ?? null, s.ageVerified, s.number ?? null],
+             s.originalSaleId ?? null, s.approvedBy ?? null, s.memberId ?? null, s.ageVerified, s.number ?? null,
+             s.staffId ?? null, s.staffName ?? null, s.startedAt ?? null, req.deviceId || null],
           );
           if (ins.rowCount === 0) {
             duplicates.push(s.id);

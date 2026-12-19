@@ -19,7 +19,8 @@ class Checkout {
   final DateTime Function() _clock;
 
   /// A sale paid by one cash tender.
-  CompletedSale cashSale(Basket basket, {required int tenderedCents, required int number, String? shiftId}) {
+  CompletedSale cashSale(Basket basket,
+      {required int tenderedCents, required int number, String? shiftId, String? staffId, String? staffName}) {
     if (basket.isEmpty) throw StateError('basket is empty');
     final due = CashDue(basket.totalCents);
     if (due.changeFor(tenderedCents) == null) {
@@ -29,27 +30,30 @@ class Checkout {
     final saleId = _newId();
     final lines = [for (final l in basket.lines) ...SaleLineRecord.fromBasket(_newId, l)];
     final plan = PaymentPlan(basket.totalCents)..addCash(_newId(), tenderedCents);
-    return _build(saleId, lines, basket, plan, number, shiftId);
+    return _build(saleId, lines, basket, plan, number, shiftId, staffId, staffName);
   }
 
   /// A sale paid by everything in [plan], which must be fully paid.
-  CompletedSale sale(Basket basket, PaymentPlan plan, {required int number, String? shiftId}) {
+  CompletedSale sale(Basket basket, PaymentPlan plan,
+      {required int number, String? shiftId, String? staffId, String? staffName}) {
     if (basket.isEmpty) throw StateError('basket is empty');
     if (plan.totalCents != basket.totalCents) throw StateError('plan is for a different total');
     if (!plan.isPaid) throw StateError('not fully paid: ${plan.remainingCents} left');
     final saleId = _newId();
     final lines = [for (final l in basket.lines) ...SaleLineRecord.fromBasket(_newId, l)];
-    return _build(saleId, lines, basket, plan, number, shiftId);
+    return _build(saleId, lines, basket, plan, number, shiftId, staffId, staffName);
   }
 
-  CompletedSale _build(
-      String saleId, List<SaleLineRecord> lines, Basket basket, PaymentPlan plan, int number, String? shiftId) {
+  CompletedSale _build(String saleId, List<SaleLineRecord> lines, Basket basket, PaymentPlan plan, int number,
+      String? shiftId, String? staffId, String? staffName) {
+    final now = _clock();
+    final started = basket.startedAt;
     return CompletedSale(
       id: saleId,
       number: number,
       registerId: registerId,
       shiftId: shiftId,
-      createdAt: _clock(),
+      createdAt: now,
       lines: lines,
       payments: List.unmodifiable(plan.payments),
       totalCents: basket.totalCents,
@@ -58,6 +62,9 @@ class Checkout {
       memberId: basket.member?.id,
       memberName: basket.member?.name,
       ageVerified: basket.ageVerified,
+      staffId: staffId,
+      staffName: staffName,
+      startedAt: started == null || started.isAfter(now) ? null : started,
     );
   }
 
