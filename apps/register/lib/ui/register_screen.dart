@@ -323,6 +323,24 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ? _results.first
             : null);
     if (!mounted) return;
+    if (product == null && _multiplier == null) {
+      // A member card scanned, or a member's mobile typed, in the same box.
+      final member = await widget.services.members.byCode(text);
+      if (!mounted) return;
+      if (member != null) {
+        _basket.setMember(member);
+        _query.clear();
+        _search('');
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(
+              key: const Key('member-added'),
+              duration: const Duration(seconds: 2),
+              content: Text('Member ${member.name} added to this bill')));
+        _queryFocus.requestFocus();
+        return;
+      }
+    }
     if (product == null) {
       final looksLikeBarcode = RegExp(r'^[0-9]{6,14}$').hasMatch(text);
       ScaffoldMessenger.of(context)
