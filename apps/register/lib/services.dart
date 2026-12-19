@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 import 'data/product_repository.dart';
 import 'data/sale_repository.dart';
 import 'data/staff_repository.dart';
+import 'data/stock_repository.dart';
 import 'domain/checkout.dart';
 import 'domain/store.dart';
 import 'hardware/hardware.dart';
@@ -21,6 +22,7 @@ class RegisterServices {
     this.store = demoStore,
     this.demoHints = false,
     this.sync,
+    this.stock,
     String Function()? newId,
     DateTime Function()? clock,
   })  : newId = newId ?? const Uuid().v7,
@@ -43,6 +45,9 @@ class RegisterServices {
   /// Sends sales, shifts and products to the API and pulls product changes.
   /// Null in the browser preview and most tests.
   final SyncService? sync;
+
+  /// Stock on hand, deliveries, adjustments and counts. Null hides stock.
+  final StockRepository? stock;
   final String Function() newId;
   final DateTime Function() clock;
 

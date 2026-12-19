@@ -193,6 +193,35 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual(s, { total_cents: 1054, gst_cents: 64, rounding_cents: 1 });
   });
 
+  test('stock moves sync idempotently and add up with sales into stock levels', async () => {
+    const level = async (auth: { authorization: string }) => {
+      const r = await app.inject({ url: '/v1/stock', headers: auth });
+      assert.equal(r.statusCode, 200, r.body);
+      return (r.json().levels as { productId: string; onHand: number }[]).find((l) => l.productId === 'p-cola')?.onHand ?? 0;
+    };
+    const before = await level(h);
+    const moves = [
+      { id: 'mv-1', productId: 'p-cola', quantity: 24, reason: 'receive', note: 'Coca-Cola Amatil', staffName: 'Sam', unitCostCents: 150, createdAt: '2026-12-12T08:00:00+11:00' },
+      { id: 'mv-2', productId: 'p-cola', quantity: -1, reason: 'adjust', note: 'Damaged', staffName: 'Alex', createdAt: '2026-12-12T09:00:00+11:00' },
+    ];
+    let r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: h, payload: { moves } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.deepEqual(r.json(), { accepted: ['mv-1', 'mv-2'], duplicates: [] });
+    r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: h, payload: { moves } });
+    assert.deepEqual(r.json(), { accepted: [], duplicates: ['mv-1', 'mv-2'] });
+    assert.equal(await level(h), before + 23);
+
+    r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: h, payload: { moves: [{ ...moves[0], id: 'mv-3', productId: 'p-missing' }] } });
+    assert.equal(r.statusCode, 400, 'unknown product refused');
+    r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: h, payload: { moves: [{ ...moves[0], id: 'mv-4', quantity: 0 }] } });
+    assert.equal(r.statusCode, 400, 'zero quantity refused');
+    r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: other, payload: { moves: [{ ...moves[0], id: 'mv-5' }] } });
+    assert.equal(r.statusCode, 400, 'another store cannot move this store\'s stock');
+    assert.equal(await level(other), 0);
+    r = await app.inject({ url: '/v1/stock' });
+    assert.equal(r.statusCode, 401);
+  });
+
   test('owner page: sign in, see only this store\'s day, block a till, sign out', async () => {
     const form = (o: Record<string, string>) => ({ 'content-type': 'application/x-www-form-urlencoded', payload: new URLSearchParams(o).toString() });
     let r = await app.inject({ url: '/owner' });
@@ -255,6 +284,42 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(r.statusCode, 303);
     r = await app.inject({ url: '/v1/products', headers: { authorization: `Bearer ${freshKey}` } });
     assert.equal(r.statusCode, 401, 'a blocked till stops syncing');
+
+    r = await app.inject({ url: '/owner/stock', headers: { cookie } });
+    assert.equal(r.statusCode, 200);
+    assert.match(r.body, /Stock on hand/);
+    assert.match(r.body, /Cola 1\.25L/);
+    assert.match(r.body, /Damaged/);
+    // Low stock: cola has 23 + earlier moves; give it its own alert level above that.
+    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ ...cola, reorderAt: 1000 }] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ ...cola }] } });
+    assert.equal((await pool.query(`SELECT reorder_at FROM products WHERE id = 'p-cola'`)).rows[0].reorder_at, 1000, 'an older till that omits it keeps it');
+    r = await app.inject({ url: '/v1/products', headers: h });
+    assert.equal(r.json().products.find((p: { id: string }) => p.id === 'p-cola').reorderAt, 1000);
+    r = await app.inject({ url: '/owner/stock?show=low', headers: { cookie } });
+    assert.match(r.body, /Running low/);
+    assert.match(r.body, /Cola 1\.25L/);
+    assert.match(r.body, /tag low/);
+    r = await app.inject({ url: '/owner/stock?show=out', headers: { cookie } });
+    assert.match(r.body, /<h2>Out of stock/);
+    assert.doesNotMatch(r.body, /tag low/, 'running-low products are not listed as out');
+
+    const lf = new URLSearchParams({ lowStockDefault: '12' }).toString();
+    r = await app.inject({ method: 'POST', url: '/owner/settings/low-stock', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', origin: 'https://evil.example' }, payload: lf });
+    assert.equal((await pool.query(`SELECT low_stock_default FROM stores WHERE id = 'store-test'`)).rows[0].low_stock_default, 5, 'cross-site change refused');
+    r = await app.inject({ method: 'POST', url: '/owner/settings/low-stock', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, payload: lf });
+    assert.equal(r.headers.location, '/owner/stock?saved=1');
+    assert.equal((await pool.query(`SELECT low_stock_default FROM stores WHERE id = 'store-test'`)).rows[0].low_stock_default, 12);
+    r = await app.inject({ url: '/v1/stock', headers: h });
+    assert.equal(r.json().lowStockDefault, 12);
+    r = await app.inject({ url: '/v1/stock', headers: other });
+    assert.equal(r.json().lowStockDefault, 5, 'only this store changed');
+
+    r = await app.inject({ url: '/owner/stock?q=zzz%25', headers: { cookie } });
+    assert.match(r.body, /No products yet/);
+    r = await app.inject({ url: '/owner/stock' });
+    assert.equal(r.statusCode, 303, 'stock page needs sign-in');
 
     r = await app.inject({ method: 'POST', url: '/owner/logout', headers: { cookie } });
     assert.equal(r.statusCode, 303);

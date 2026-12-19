@@ -225,6 +225,7 @@ class ProductImporter {
         memberPriceCents: member,
         gstFree: gstFree,
         category: category.isEmpty ? existing?.category : category,
+        reorderAt: existing?.reorderAt,
       );
       out.add(ImportRow(line, existing == null ? RowAction.create : RowAction.update,
           product, errors, warnings));

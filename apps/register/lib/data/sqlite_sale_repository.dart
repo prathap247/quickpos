@@ -2,6 +2,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../domain/sale.dart';
 import 'sale_repository.dart';
+import 'stock_repository.dart';
 
 class SqliteSaleRepository implements SaleRepository {
   SqliteSaleRepository(this._db);
@@ -39,6 +40,7 @@ class SqliteSaleRepository implements SaleRepository {
             'moto': p.moto ? 1 : 0, 'confirmed_manually': p.confirmedManually ? 1 : 0,
           });
         }
+        SqliteStockRepository.addSaleMoves(b, sale);
         b.insert('outbox', {
           'kind': 'sale',
           'payload': sale.toSyncPayload(),

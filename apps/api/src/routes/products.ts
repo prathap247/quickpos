@@ -15,6 +15,8 @@ export const ProductInput = z.object({
   gstFree: z.boolean().default(false),
   barcodes: z.array(z.string().trim().min(1).max(64)).max(20).default([]),
   active: z.boolean().default(true),
+  /** Low stock alert at this many or fewer. Null uses the store default; left out keeps what the server has. */
+  reorderAt: z.number().int().min(0).max(1_000_000).nullish(),
 });
 export type ProductInput = z.infer<typeof ProductInput>;
 
@@ -27,6 +29,7 @@ interface ProductRow {
   member_price_cents: number | null;
   gst_free: boolean;
   active: boolean;
+  reorder_at: number | null;
   updated_at: Date;
   cursor: string;
   barcodes: string[];
@@ -41,6 +44,7 @@ const toJson = (r: ProductRow) => ({
   memberPriceCents: r.member_price_cents,
   gstFree: r.gst_free,
   active: r.active,
+  reorderAt: r.reorder_at,
   barcodes: r.barcodes,
   updatedAt: r.updated_at.toISOString(),
 });
@@ -118,13 +122,17 @@ export const productRoutes =
             return reply.code(409).send({ error: `product ${p.id} belongs to another store` });
           }
           await client.query(
-            `INSERT INTO products (id, store_id, name, category, price_cents, cost_cents, member_price_cents, gst_free, active, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, clock_timestamp())
+            `INSERT INTO products (id, store_id, name, category, price_cents, cost_cents, member_price_cents, gst_free, active,
+                                   reorder_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, clock_timestamp())
              ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category,
                price_cents = EXCLUDED.price_cents, cost_cents = EXCLUDED.cost_cents,
                member_price_cents = EXCLUDED.member_price_cents, gst_free = EXCLUDED.gst_free,
-               active = EXCLUDED.active, updated_at = clock_timestamp()`,
-            [p.id, store, p.name, p.category ?? null, p.priceCents, p.costCents, p.memberPriceCents ?? null, p.gstFree, p.active],
+               active = EXCLUDED.active,
+               reorder_at = CASE WHEN $11 THEN EXCLUDED.reorder_at ELSE products.reorder_at END,
+               updated_at = clock_timestamp()`,
+            [p.id, store, p.name, p.category ?? null, p.priceCents, p.costCents, p.memberPriceCents ?? null, p.gstFree, p.active,
+             p.reorderAt ?? null, p.reorderAt !== undefined],
           );
           await client.query('DELETE FROM barcodes WHERE product_id = $1', [p.id]);
           for (const code of new Set(p.barcodes)) {

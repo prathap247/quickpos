@@ -21,3 +21,4 @@ ThemeData buildTheme() {
 /// Colours for profit figures.
 const lossColor = Color(0xFFB42318);
 const profitColor = Color(0xFF067647);
+const lowStockColor = Color(0xFFB54708);

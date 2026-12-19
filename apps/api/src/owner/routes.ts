@@ -111,6 +111,26 @@ export const ownerRoutes =
       return dashboard(pool, o, date);
     });
 
+    app.get('/owner/stock', async (req, reply) => {
+      const o = await owner(req);
+      if (!o) return reply.redirect('/owner', 303);
+      const query = req.query as { q?: unknown; show?: unknown; saved?: unknown };
+      const q = z.string().trim().max(100).catch('').parse(query.q);
+      const show = z.enum(['all', 'low', 'out']).catch('all').parse(query.show);
+      reply.type('text/html; charset=utf-8');
+      return stockPage(pool, o, q, show, query.saved === '1');
+    });
+
+    app.post('/owner/settings/low-stock', async (req, reply) => {
+      const o = await owner(req);
+      if (!o || !sameOrigin(req)) return reply.redirect('/owner', 303);
+      const v = z.coerce.number().int().min(0).max(100_000).safeParse((req.body as { lowStockDefault?: unknown })?.lowStockDefault);
+      if (!v.success) return reply.redirect('/owner/stock', 303);
+      await pool.query(`UPDATE stores SET low_stock_default = $2 WHERE id = $1`, [o.storeId, v.data]);
+      req.log.info({ storeId: o.storeId, by: o.userId, lowStockDefault: v.data }, 'low stock default changed');
+      return reply.redirect('/owner/stock?saved=1', 303);
+    });
+
     app.post('/owner/login', async (req, reply) => {
       reply.type('text/html; charset=utf-8');
       if (!sameOrigin(req)) return reply.code(403).send(loginPage('Please sign in from this page.'));
@@ -162,6 +182,99 @@ export const ownerRoutes =
       return reply.redirect('/owner#tills', 303);
     });
   };
+
+const nav = (on: 'sales' | 'stock') =>
+  `<nav><a href="/owner"${on === 'sales' ? ' aria-current="page"' : ''}>Sales</a><a href="/owner/stock"${on === 'stock' ? ' aria-current="page"' : ''}>Stock</a></nav>`;
+
+const signOut = (o: Owner) =>
+  `<form method="post" action="/owner/logout"><button class="ghost" type="submit">Sign out ${esc(o.name)}</button></form>`;
+
+const REASON: Record<string, string> = { receive: 'Delivery', adjust: 'Adjustment', stocktake: 'Stocktake', sale: 'Sale', refund: 'Refund' };
+
+export type StockFilter = 'all' | 'low' | 'out';
+
+/**
+ * Stock on hand for every active product (lowest first), what is running low
+ * (at or below the product's alert level, or the store default) and out, and
+ * the latest stock changes made on tills.
+ */
+async function stockPage(pool: pg.Pool, o: Owner, q: string, show: StockFilter, saved = false): Promise<string> {
+  const def = (await pool.query<{ d: number }>(`SELECT low_stock_default AS d FROM stores WHERE id = $1`, [o.storeId])).rows[0]?.d ?? 5;
+  const [levels, moves] = await Promise.all([
+    pool.query<{ name: string; category: string | null; cost_cents: string; on_hand: string; alert_at: number }>(
+      `SELECT p.name, p.category, p.cost_cents, coalesce(sum(m.quantity), 0) AS on_hand,
+              coalesce(p.reorder_at, $3) AS alert_at
+         FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id AND m.store_id = p.store_id
+        WHERE p.store_id = $1 AND p.active AND ($2 = '' OR p.name ILIKE '%' || $2 || '%')
+        GROUP BY p.id ORDER BY on_hand, p.name LIMIT 2000`,
+      [o.storeId, q.replace(/[\\%_]/g, (c) => '\\' + c), def],
+    ),
+    pool.query<{ at: string; name: string; quantity: number; reason: string; note: string | null; staff_name: string | null }>(
+      `SELECT to_char(m.created_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS at, p.name, m.quantity, m.reason, m.note, m.staff_name
+         FROM stock_movements m JOIN products p ON p.id = m.product_id
+        WHERE m.store_id = $1 AND m.reason IN ('receive', 'adjust', 'stocktake')
+        ORDER BY m.created_at DESC LIMIT 50`,
+      [o.storeId, o.tz],
+    ),
+  ]);
+  const state = (r: { on_hand: string; alert_at: number }) => {
+    const n = Number(r.on_hand);
+    return n <= 0 ? 'out' : n <= r.alert_at ? 'low' : 'ok';
+  };
+  const value = levels.rows.reduce((a, r) => a + Math.max(0, Number(r.on_hand)) * Number(r.cost_cents), 0);
+  const out = levels.rows.filter((r) => state(r) === 'out').length;
+  const low = levels.rows.filter((r) => state(r) === 'low').length;
+  const shown = show === 'all' ? levels.rows : levels.rows.filter((r) => state(r) === show);
+  const rows = shown
+    .map((r) => {
+      const n = Number(r.on_hand);
+      const st = state(r);
+      const tag = st === 'out' ? ' <span class="tag refund">Out</span>' : st === 'low' ? ' <span class="tag low">Low</span>' : '';
+      return `<tr><td>${esc(r.name)}${r.category ? ` <span class="mute">· ${esc(r.category)}</span>` : ''}${tag}</td>
+        <td class="n ${st === 'out' ? 'bad' : st === 'low' ? 'warn' : ''}">${esc(n)}</td>
+        <td class="n">${money(r.cost_cents)}</td><td class="n">${money(Math.max(0, n) * Number(r.cost_cents))}</td></tr>`;
+    })
+    .join('');
+  const moveRows = moves.rows
+    .map(
+      (m) => `<tr><td>${esc(m.at)}</td><td>${esc(m.name)}</td><td>${esc(REASON[m.reason] ?? m.reason)}${m.note ? ` <span class="mute">· ${esc(m.note)}</span>` : ''}</td>
+        <td>${esc(m.staff_name ?? '')}</td><td class="n ${m.quantity < 0 ? 'bad' : ''}">${m.quantity > 0 ? '+' : ''}${esc(m.quantity)}</td></tr>`,
+    )
+    .join('');
+  const link = (f: StockFilter) => `/owner/stock?show=${f}${q ? `&amp;q=${encodeURIComponent(q)}` : ''}`;
+  const tileLink = (f: StockFilter, value: string, label: string, cls = '') =>
+    `<a class="tile link${show === f && f !== 'all' ? ' on' : ''}" href="${link(show === f ? 'all' : f)}"><b class="${cls}">${value}</b><span>${esc(label)}</span></a>`;
+  const title = show === 'low' ? 'Running low' : show === 'out' ? 'Out of stock' : 'Stock on hand (lowest first)';
+  return page(
+    `Stock · ${o.storeName}`,
+    `<header><h1>${esc(o.storeName)}</h1>${nav('stock')}
+      <form method="get" action="/owner/stock"><input type="search" name="q" value="${esc(q)}" placeholder="Search products" aria-label="Search products"> <button class="ghost" type="submit">Search</button></form>
+      ${signOut(o)}</header>
+    <main>
+      <div class="tiles">
+        <div class="tile"><b>${money(value)}</b><span>Stock value at cost</span></div>
+        ${tileLink('low', String(low), 'Running low', low ? 'warn' : '')}
+        ${tileLink('out', String(out), 'Out of stock', out ? 'bad' : '')}
+        ${tileLink('all', String(levels.rows.length), q ? 'Products matching' : 'Products')}
+      </div>
+      <section class="card"><h2>${title}${show !== 'all' ? ` <a class="mute small" href="${link('all')}">Show all</a>` : ''}</h2>
+        ${shown.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">On hand</th><th class="n">Cost</th><th class="n">Value</th></tr>${rows}</table></div>` : `<p class="mute">${levels.rows.length ? 'Nothing here right now.' : 'No products yet. They arrive when a till syncs.'}</p>`}
+      </section>
+      <section class="card"><h2>Low stock alert</h2>
+        <form method="post" action="/owner/settings/low-stock" class="row">
+          <label for="low">Show a product as running low at</label>
+          <input id="low" name="lowStockDefault" type="number" min="0" max="100000" value="${esc(def)}" required style="width:90px">
+          <span>or fewer</span> <button type="submit">Save</button>
+          ${saved ? '<span class="ok" role="status">Saved</span>' : ''}
+        </form>
+        <p class="mute">This is for every product. To give one product its own level, set "Low stock alert at" when editing it on a till.</p>
+      </section>
+      <section class="card"><h2>Latest deliveries, adjustments and counts</h2>
+        ${moves.rows.length ? `<div class="scroll"><table><tr><th>When</th><th>Product</th><th>Type</th><th>By</th><th class="n">Change</th></tr>${moveRows}</table></div>` : '<p class="mute">None yet. Use Stock on a till to receive a delivery or count stock.</p>'}
+      </section>
+    </main>`,
+  );
+}
 
 async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string> {
   const day =
@@ -261,9 +374,9 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
 
   return page(
     `${o.storeName} · QuickPOS`,
-    `<header><h1>${esc(o.storeName)}</h1>
+    `<header><h1>${esc(o.storeName)}</h1>${nav('sales')}
       <form method="get" action="/owner"><input type="date" name="date" value="${esc(day)}" aria-label="Day"> <button class="ghost" type="submit">Show</button></form>
-      <form method="post" action="/owner/logout"><button class="ghost" type="submit">Sign out ${esc(o.name)}</button></form></header>
+      ${signOut(o)}</header>
     <main>
       <div class="tiles">
         ${tile('Sales', money(t.gross))}
