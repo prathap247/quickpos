@@ -35,7 +35,10 @@ class CardPaymentDialog extends StatefulWidget {
   State<CardPaymentDialog> createState() => _CardPaymentDialogState();
 }
 
-enum _State { waiting, refused, lost }
+enum _State { waiting, refused, lost, standalone }
+
+/// The machine behind a switchable terminal.
+PaymentTerminal _actual(PaymentTerminal t) => t is SwitchableTerminal ? t.current : t;
 
 class _CardPaymentDialogState extends State<CardPaymentDialog> {
   var _state = _State.waiting;
@@ -56,6 +59,10 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
   }
 
   Future<void> _send() async {
+    if (_actual(widget.terminal) is StandaloneTerminal) {
+      setState(() => _state = _State.standalone);
+      return;
+    }
     final attempt = ++_attempt;
     setState(() => _state = _State.waiting);
     final r = widget.refund
@@ -89,6 +96,7 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
           _State.waiting => widget.refund ? 'Card refund $amount' : 'Card $amount',
           _State.refused => 'Not approved',
           _State.lost => 'No answer from the card machine',
+          _State.standalone => widget.refund ? 'Card refund $amount' : 'Card $amount',
         }),
         content: SizedBox(
           width: 380,
@@ -98,9 +106,23 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
                 '${_last?.message ?? 'Declined'}. Ask the customer to try again or to pay another way.',
                 key: const Key('card-refused')),
             _State.lost => _lost(t),
+            _State.standalone => _standaloneView(t),
           },
         ),
         actions: switch (_state) {
+          _State.standalone => [
+              TextButton(
+                key: const Key('standalone-declined'),
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Declined'),
+              ),
+              FilledButton(
+                key: const Key('standalone-approved'),
+                onPressed: () => Navigator.of(context).pop(CardOutcome(TerminalResult(TerminalOutcome.approved,
+                    authCode: _auth.text.trim().isEmpty ? null : _auth.text.trim()))),
+                child: const Text('Approved'),
+              ),
+            ],
           _State.waiting => [
               TextButton(
                 key: const Key('card-no-answer'),
@@ -138,7 +160,7 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
   }
 
   Widget _waiting(TextTheme t) {
-    final term = widget.terminal;
+    final term = _actual(widget.terminal);
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const SizedBox(height: 8),
       const Center(child: CircularProgressIndicator()),
@@ -168,6 +190,24 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
       ],
     ]);
   }
+
+  Widget _standaloneView(TextTheme t) =>
+      Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(widget.refund ? 'Key this refund on the card machine:' : 'Key this amount on the card machine:'),
+        const SizedBox(height: 8),
+        Text(formatCents(widget.amountCents),
+            key: const Key('standalone-amount'), textAlign: TextAlign.center, style: t.displaySmall),
+        const SizedBox(height: 8),
+        Text(widget.moto
+            ? 'Phone order: key the card details on the machine.'
+            : 'When the machine shows APPROVED or prints the slip, press Approved.'),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('manual-auth'),
+          controller: _auth,
+          decoration: const InputDecoration(labelText: 'Auth code from the slip (optional)'),
+        ),
+      ]);
 
   Widget _lost(TextTheme t) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Text('Look at the card machine screen or its printed slip for ${formatCents(widget.amountCents)}.'),

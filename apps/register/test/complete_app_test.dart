@@ -328,7 +328,10 @@ void main() {
       await tester.enterText(find.byKey(const Key('store-abn')), '51 824 753 556');
       await tap(tester, 'store-logo');
       expect(find.byKey(const Key('store-logo-preview')), findsOneWidget);
-      await tester.scrollUntilVisible(find.byKey(const Key('store-save')), 200, scrollable: find.byType(Scrollable).first);
+      tester.view.physicalSize = const Size(1280, 2400);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('store-save')));
+      await tester.pumpAndSettle();
       await tap(tester, 'store-save');
       expect(svc.store.name, 'Corner Mart');
       expect((await (svc.settings as MemorySettingsRepository).store())!.abn, '51 824 753 556');

@@ -34,12 +34,15 @@ Future<void> main() async {
   final registerId = await SqliteSaleRepository.registerId(db, const Uuid().v7);
   final settings = SqliteSettingsRepository(db);
   final printer = NetworkPrinter(await settings.printer());
+  final cardMode = await settings.get('card_machine');
+  final terminal = SwitchableTerminal(
+      CardMachineMode.values.where((m) => m.name == cardMode).firstOrNull ?? CardMachineMode.standalone);
   runApp(QuickPosApp(
     services: RegisterServices(
       products: products,
       sales: SqliteSaleRepository(db),
       checkout: Checkout(registerId: registerId),
-      hardware: HardwareKit(printer: printer, drawer: printer),
+      hardware: HardwareKit(printer: printer, drawer: printer, terminal: terminal),
       staff: staff,
       shifts: SqliteShiftRepository(db),
       sync: sync,

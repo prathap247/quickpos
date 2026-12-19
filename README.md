@@ -122,7 +122,14 @@ Owner page back office (`/owner`):
 
 API added: `PUT/GET /v1/members`, `PUT/GET /v1/offers`, `POST /v1/sync/settlements`.
 
-Not yet: real card terminal (Linkly), installers, owner password reset, auto-lock, backups.
+Go-live:
+
+- **Auto-lock**: the till locks after 5 idle minutes (Never, 2, 5 or 10 on Store and printer). Never while a payment is open; the sale and shift stay.
+- **Card machine** setting: **Standalone** works with any card machine (cashier keys the amount and taps Approved or Declined); **Practice** is the simulator for training. Connected machines (Linkly, Tyro, Square) plug in here later.
+- Owner page **Account**: change email and password. Operator `reset-password` and `change-email` commands.
+- Windows and Android test builds (*windows-latest*, *android-latest* releases), nightly encrypted backup workflow, and a go-live checklist in [docs/deploy.md](docs/deploy.md).
+
+Not yet: connected card machine (Linkly first), signed installers.
 
 ## Previews on your phone
 

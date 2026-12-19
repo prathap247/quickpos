@@ -288,5 +288,33 @@ void main() {
       expect(find.byKey(const Key('menu-staff')), findsNothing);
       expect(find.byKey(const Key('menu-end-shift')), findsOneWidget);
     });
+
+    testWidgets('the till locks itself after 5 idle minutes, keeping the sale', (tester) async {
+      await pumpApp(tester);
+      await enterPin(tester, '1111');
+      await tester.tap(find.byKey(const Key('start-shift')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('product-p-milk-2l')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(minutes: 4));
+      await tester.tap(find.byKey(const Key('product-p-milk-2l')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(minutes: 4));
+      expect(find.byKey(const Key('search-field')), findsOneWidget, reason: 'a tap resets the timer');
+
+      // Not while paying.
+      await tester.tap(find.byKey(const Key('pay')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(minutes: 6));
+      expect(find.byKey(const Key('exact-cash')), findsOneWidget);
+      Navigator.of(tester.element(find.byKey(const Key('exact-cash')))).pop();
+      await tester.pumpAndSettle();
+
+      await tester.pump(const Duration(minutes: 6));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pin-enter')), findsOneWidget);
+      await enterPin(tester, '1111');
+      expect(find.byKey(const Key('line-p-milk-2l')), findsOneWidget);
+    });
   });
 }

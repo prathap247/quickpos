@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
@@ -54,10 +55,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Timer? _debounce;
   int _searchSeq = 0;
   int _parkedCount = 0;
+  Timer? _idle;
+  Duration? _autoLock;
 
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_onKey);
+    _loadAutoLock();
     _scanSub = widget.services.hardware.scanner.scans.listen(_handleCode);
     widget.services.offers.changed.addListener(_loadOffers);
     _loadOffers();
@@ -148,8 +153,38 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _queryFocus.requestFocus();
   }
 
+  /// Locks the till after [autoLockMinutes] with no taps or keys, so a
+  /// cashier who walks away does not leave it open. Never locks while a
+  /// payment or another screen is open on top of the register.
+  Future<void> _loadAutoLock() async {
+    final m = await autoLockMinutes(widget.services);
+    _autoLock = m == 0 || widget.session == null ? null : Duration(minutes: m);
+    _activity();
+  }
+
+  void _activity() {
+    _idle?.cancel();
+    final d = _autoLock;
+    if (d == null || !mounted) return;
+    _idle = Timer(d, () {
+      if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent ?? false) {
+        widget.session!.onLock();
+      } else {
+        _activity();
+      }
+    });
+  }
+
+  bool _onKey(KeyEvent e) {
+    _activity();
+    return false;
+  }
+
   @override
   void dispose() {
+    _idle?.cancel();
+    HardwareKeyboard.instance.removeHandler(_onKey);
     widget.services.offers.changed.removeListener(_loadOffers);
     _scanSub?.cancel();
     _debounce?.cancel();
@@ -328,6 +363,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _activity(),
+      child: _scaffold(context),
+    );
+  }
+
+  Widget _scaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('QuickPOS'),

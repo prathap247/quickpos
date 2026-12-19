@@ -3,6 +3,8 @@ import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { costFloorCents, isBelowCost, marginBasisPoints } from '../core/money.js';
+import { changeEmail, MIN_PASSWORD, setPassword } from '../auth/accounts.js';
+import { verifyPassword } from '../auth/crypto.js';
 import { saveMember, saveOffer } from '../routes/loyalty.js';
 import { saveProduct } from '../routes/products.js';
 import { esc, money, notice, page, parseMoney, plain } from './html.js';
@@ -394,5 +396,53 @@ export const backOfficeRoutes =
       }
       if (err) return membersPage(o, '', undefined, err, f);
       return reply.redirect(`/owner/members?saved=${encodeURIComponent(`Added ${f.name.trim()}`)}`, 303);
+    });
+
+    // ---- account ----------------------------------------------------------
+    async function accountPage(o: Owner, saved?: string, error?: string) {
+      const email = (await pool.query<{ email: string }>(`SELECT email FROM users WHERE id = $1`, [o.userId])).rows[0]?.email ?? '';
+      return shell(
+        o,
+        'sales',
+        'Account',
+        `${notice(saved)}${notice(error, true)}
+        <form class="card" method="post" action="/owner/account"><h2>Your sign-in</h2>
+          <div class="fields">
+            <label>Email<input name="email" type="email" autocomplete="username" required value="${esc(email)}"></label>
+            <label>New password (blank: keep it)<input name="password" type="password" autocomplete="new-password" minlength="${MIN_PASSWORD}"></label>
+            <label>New password again<input name="confirm" type="password" autocomplete="new-password"></label>
+            <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
+          </div>
+          <p class="mute">Passwords need at least ${MIN_PASSWORD} characters. Changing the password signs this page out everywhere; tills stay connected.</p>
+          <div class="actions"><button type="submit">Save</button></div>
+        </form>`,
+      );
+    }
+
+    app.get('/owner/account', async (req, reply) => {
+      const o = await guard(pool, req, reply);
+      if (!o) return;
+      return accountPage(o, (req.query as Form).saved);
+    });
+
+    app.post('/owner/account', async (req, reply) => {
+      const o = await guard(pool, req, reply, true);
+      if (!o) return;
+      const f = (req.body ?? {}) as Form;
+      const u = (await pool.query<{ email: string; password_hash: string }>(`SELECT email, password_hash FROM users WHERE id = $1`, [o.userId])).rows[0];
+      if (!u || !(await verifyPassword(f.current ?? '', u.password_hash))) return accountPage(o, undefined, 'Current password is wrong.');
+      const email = (f.email ?? '').trim();
+      if (email && email.toLowerCase() !== u.email.toLowerCase()) {
+        const r = await changeEmail(pool, u.email, email);
+        if (r !== 'ok') return accountPage(o, undefined, r === 'taken' ? 'Another account uses that email.' : 'Enter a valid email.');
+      }
+      if (f.password) {
+        if (f.password !== f.confirm) return accountPage(o, undefined, 'The new passwords do not match.');
+        if (f.password.length < MIN_PASSWORD) return accountPage(o, undefined, `The new password needs at least ${MIN_PASSWORD} characters.`);
+        await setPassword(pool, email || u.email, f.password);
+        req.log.info({ by: o.userId }, 'owner password changed');
+        return reply.redirect('/owner', 303);
+      }
+      return reply.redirect('/owner/account?saved=Saved', 303);
     });
   };
