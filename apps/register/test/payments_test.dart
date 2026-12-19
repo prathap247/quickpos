@@ -24,18 +24,51 @@ const cola = Product(id: 'cola', name: 'Cola 1.25L', priceCents: 352, costCents:
 SalePayment card(String id, int cents, {bool manual = false}) => SalePayment(
     id: id, tender: Tender.card, amountCents: cents, reference: '123456', cardLabel: 'Visa', confirmedManually: manual);
 
-Future<MemorySaleRepository> pumpRegister(WidgetTester tester, PaymentTerminal terminal) async {
+/// Fails the next [failures] saves, like a full disk.
+class FlakySaleRepository extends MemorySaleRepository {
+  int failures = 0;
+  @override
+  Future<void> save(CompletedSale sale) {
+    if (failures > 0) {
+      failures--;
+      throw StateError('disk full');
+    }
+    return super.save(sale);
+  }
+}
+
+class BrokenPrinter implements ReceiptPrinter {
+  int calls = 0;
+  @override
+  Future<void> print(ReceiptDocument receipt) async {
+    calls++;
+    throw StateError('printer offline');
+  }
+}
+
+class BrokenTerminal implements PaymentTerminal {
+  @override
+  String get name => 'Broken';
+  @override
+  Future<TerminalResult> purchase({required int amountCents, required String reference, bool moto = false}) async =>
+      throw StateError('driver crashed');
+  @override
+  Future<TerminalResult> refund({required int amountCents, required String reference}) async => throw StateError('driver crashed');
+}
+
+Future<MemorySaleRepository> pumpRegister(WidgetTester tester, PaymentTerminal terminal,
+    {MemorySaleRepository? salesRepo, ReceiptPrinter? printer}) async {
   tester.view.physicalSize = const Size(1280, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final sales = MemorySaleRepository();
+  final sales = salesRepo ?? MemorySaleRepository();
   await tester.pumpWidget(MaterialApp(
     home: RegisterScreen(
       services: RegisterServices(
         products: MemoryProductRepository(demoCatalogue),
         sales: sales,
         checkout: Checkout(registerId: 'test'),
-        hardware: HardwareKit(terminal: terminal, printer: LogReceiptPrinter((_) {})),
+        hardware: HardwareKit(terminal: terminal, printer: printer ?? LogReceiptPrinter((_) {})),
       ),
       basket: Basket(),
     ),
@@ -158,6 +191,38 @@ void main() {
   });
 
   group('payment screen', () {
+    testWidgets('bill not saved (disk full): payment is kept, Save again saves it once', (tester) async {
+      final repo = FlakySaleRepository()..failures = 1;
+      await pumpRegister(tester, SimulatedTerminal(auto: TerminalOutcome.approved, delay: Duration.zero), salesRepo: repo);
+      await tap(tester, 'exact-cash');
+      expect(find.byKey(const Key('payment-error')), findsOneWidget);
+      expect(find.textContaining('Do not take the money again'), findsOneWidget);
+      expect(repo.sales, isEmpty);
+      await tap(tester, 'retry-save');
+      expect(find.text('Bill 000001 paid'), findsOneWidget);
+      expect(repo.sales, hasLength(1));
+    });
+
+    testWidgets('printer off: the bill is saved and the cashier is told, with Try printing again', (tester) async {
+      final printer = BrokenPrinter();
+      final sales = await pumpRegister(tester, SimulatedTerminal(auto: TerminalOutcome.approved, delay: Duration.zero), printer: printer);
+      await tap(tester, 'exact-cash');
+      expect(sales.sales, hasLength(1));
+      await tap(tester, 'print-receipt');
+      expect(printer.calls, 1);
+      expect(find.byKey(const Key('print-failed')), findsOneWidget);
+      expect(find.text('Receipt printed.'), findsNothing);
+      expect(find.text('Try printing again'), findsOneWidget);
+    });
+
+    testWidgets('a card machine driver crash is treated as no answer, never as paid', (tester) async {
+      final sales = await pumpRegister(tester, BrokenTerminal());
+      await tap(tester, 'method-card');
+      await tap(tester, 'card-charge');
+      expect(find.text('No answer from the card machine'), findsOneWidget);
+      expect(sales.sales, isEmpty);
+    });
+
     testWidgets('one tap Card from the basket goes straight to the machine', (tester) async {
       final sales = await pumpRegister(tester, SimulatedTerminal(auto: TerminalOutcome.approved, delay: Duration.zero));
       Navigator.of(tester.element(find.byKey(const Key('exact-cash')))).pop();

@@ -175,6 +175,20 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual(stock, [{ quantity: 1, reason: 'refund' }]);
   });
 
+  test('a sale the database cannot store is refused with 400 (the till parks it), not a 500 retried forever', async () => {
+    const bad = {
+      id: 'bad-qty-1', registerId: 'reg-1', status: 'completed', createdAt: new Date().toISOString(),
+      lines: [{ id: 'bad-l1', productId: 'p-cola', name: 'Cola', quantity: 3_000_000_000, unitPriceCents: 1, shelfPriceCents: 1, costCents: 1, gstFree: false }],
+      payments: [],
+    };
+    const r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [bad] } });
+    assert.equal(r.statusCode, 400, r.body);
+    assert.doesNotMatch(r.body, /integer|out of range|sale_lines/, 'no database details');
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM sales WHERE id = 'bad-qty-1'`)).rows[0].n, 0, 'rolled back');
+    const health = await app.inject({ url: '/health' });
+    assert.deepEqual(health.json(), { ok: true });
+  });
+
   test('a bill from another till can be looked up by number for a return', async () => {
     const sale = {
       id: 'look-1', registerId: 'reg-a', status: 'completed', number: 41, createdAt: new Date().toISOString(),

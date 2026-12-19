@@ -10,6 +10,7 @@ import 'end_shift_screen.dart';
 import 'login_screen.dart';
 import 'register_screen.dart';
 import 'start_shift_screen.dart';
+import 'problems.dart';
 
 /// Who is on the till right now, and the open shift every sale belongs to.
 class RegisterSession {
@@ -160,11 +161,7 @@ class _ShiftGateState extends State<ShiftGate> {
     await _svc.shifts!.close(closed);
     _svc.sync?.nudge();
     final report = ShiftReportBuilder(_svc.store).build(closed, await _svc.shifts!.totals(closed.id));
-    try {
-      await _svc.hardware.printer.print(report);
-    } catch (e) {
-      debugPrint('hardware: $e');
-    }
+    if (!await _svc.hardware.tryPrint(report)) tellCashier('$printerProblem The shift report is still shown on screen.');
     return report;
   }
 

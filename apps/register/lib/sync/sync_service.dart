@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' as dev;
 import 'dart:convert';
 import 'dart:math';
 
@@ -83,6 +84,10 @@ class SyncService {
   Future<SyncStatus>? _running;
   Timer? _timer;
   DateTime _nextRun = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// When the background timer will run the next round.
+  @visibleForTesting
+  DateTime get nextRun => _nextRun;
   int _failures = 0;
 
   // --- settings ---------------------------------------------------------
@@ -193,15 +198,33 @@ class SyncService {
     }
   }
 
-  /// Something new is in the outbox: send it at the next tick.
+  /// After a failed round wait 30 s, 1, 2, 4, 8 min, then every 10 min,
+  /// until a round succeeds or a new bill nudges it.
+  void _backOff(String message) {
+    _failures++;
+    final wait = Duration(seconds: min(600, 30 * pow(2, _failures - 1).toInt()));
+    _nextRun = _clock().add(wait);
+    status.value = status.value.copyWith(error: message);
+  }
+
+  /// Something new is in the outbox: send it at the next tick, or, while
+  /// the server can't be reached, try again within 30 seconds (so a new
+  /// bill after the Wi-Fi comes back goes up quickly).
   void nudge() {
-    if (_failures == 0) _nextRun = _clock();
-    refreshCounts();
+    final now = _clock();
+    final soon = _failures == 0 ? now : now.add(const Duration(seconds: 30));
+    if (soon.isBefore(_nextRun)) _nextRun = soon;
+    refreshCounts().catchError((Object e) => dev.log('counts: $e', name: 'sync'));
   }
 
   /// One full round: push the outbox, then pull products and stock levels. Safe to call
   /// while a round is running; it joins that round.
-  Future<SyncStatus> syncNow() => _running ??= _round().whenComplete(() => _running = null);
+  Future<SyncStatus> syncNow() => _running ??= _round().catchError((Object e, StackTrace st) {
+        dev.log('sync round failed', error: e, stackTrace: st, name: 'sync');
+        _backOff('Sync problem: $e');
+        status.value = status.value.copyWith(running: false);
+        return status.value;
+      }).whenComplete(() => _running = null);
 
   Future<SyncStatus> _round() async {
     final c = await config();
@@ -231,11 +254,12 @@ class SyncService {
       _nextRun = now.add(autoEvery);
       status.value = status.value.copyWith(clearError: true);
     } on ApiException catch (e) {
-      _failures++;
-      final wait = Duration(seconds: min(600, 30 * pow(2, _failures - 1).toInt()));
-      _nextRun = _clock().add(wait);
-      status.value = status.value.copyWith(
-          error: e.unauthorised ? 'This till is not connected or was blocked. Connect it again.' : e.toString());
+      _backOff(e.unauthorised ? 'This till is not connected or was blocked. Connect it again.' : e.toString());
+    } catch (e, st) {
+      // A reply the till could not read, or a local database problem: never
+      // let it escape the background timer, and never retry in a tight loop.
+      dev.log('sync round failed', error: e, stackTrace: st, name: 'sync');
+      _backOff('Sync problem: $e');
     } finally {
       client.close();
       status.value = status.value.copyWith(running: false);

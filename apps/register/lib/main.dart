@@ -1,3 +1,6 @@
+import 'dart:developer' as dev;
+
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
 
@@ -19,9 +22,41 @@ import 'hardware/hardware.dart';
 import 'hardware/network_printer.dart';
 import 'services.dart';
 import 'sync/sync_service.dart';
+import 'ui/problems.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  catchStrayErrors();
+  try {
+    await _start();
+  } catch (e, st) {
+    dev.log('startup failed', error: e, stackTrace: st, name: 'quickpos');
+    runApp(StartupProblemApp(error: e, retry: main));
+  }
+}
+
+/// Errors no screen caught: log them and tell the cashier instead of
+/// crashing or freezing. Saved bills are on disk, so nothing is lost.
+void catchStrayErrors() {
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    if (details.silent) return;
+    tellCashier('Something went wrong on this screen. Go back and try again. Saved bills are safe.');
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    dev.log('uncaught', error: error, stackTrace: stack, name: 'quickpos');
+    tellCashier('Something went wrong ($error). Saved bills are safe; try that again.');
+    return true;
+  };
+  if (kReleaseMode) {
+    // A broken widget shows a calm note, not a red or grey box.
+    ErrorWidget.builder = (details) => const Material(
+          child: Center(child: Padding(padding: EdgeInsets.all(16), child: Text('This part could not be shown. Go back and try again.'))),
+        );
+  }
+}
+
+Future<void> _start() async {
   final db = await LocalDb.open();
   final products = SqliteProductRepository(db);
   // Until CSV import and API sync land, seed a demo catalogue on first run.

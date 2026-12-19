@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:developer' as dev;
 
 import 'payment_terminal.dart';
 
@@ -111,6 +112,29 @@ class HardwareKit {
         printer = printer ?? LogReceiptPrinter(),
         drawer = drawer ?? NoCashDrawer(),
         scale = scale ?? NoScale();
+
+  /// Prints, and says whether it worked. A printer fault must never undo a
+  /// saved sale, so callers carry on and tell the cashier instead.
+  Future<bool> tryPrint(ReceiptDocument doc) async {
+    try {
+      await printer.print(doc);
+      return true;
+    } catch (e) {
+      dev.log('printer: $e', name: 'hardware');
+      return false;
+    }
+  }
+
+  /// Opens the cash drawer; false when it did not respond.
+  Future<bool> tryOpenDrawer() async {
+    try {
+      await drawer.open();
+      return true;
+    } catch (e) {
+      dev.log('drawer: $e', name: 'hardware');
+      return false;
+    }
+  }
 
   final BarcodeScanner scanner;
   final ReceiptPrinter printer;

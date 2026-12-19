@@ -7,6 +7,7 @@ import { loyaltyRoutes } from './routes/loyalty.js';
 import { productRoutes } from './routes/products.js';
 import { stockRoutes } from './routes/stock.js';
 import { syncRoutes } from './routes/sync.js';
+import { errorHandler } from './errors.js';
 
 export interface AppDeps {
   pool: pg.Pool;
@@ -32,9 +33,15 @@ export function buildApp({ pool, logger = true, trustProxy = false, mailer, publ
   app.decorateRequest('storeId', '');
   app.decorateRequest('deviceId', '');
 
-  app.get('/health', async () => {
-    await pool.query('SELECT 1');
-    return { ok: true };
+  app.setErrorHandler(errorHandler);
+
+  app.get('/health', async (_req, reply) => {
+    try {
+      await pool.query('SELECT 1');
+      return { ok: true };
+    } catch {
+      return reply.code(503).send({ ok: false, error: 'database unreachable' });
+    }
   });
 
   app.register(ownerRoutes(pool, { mailer, publicUrl }));

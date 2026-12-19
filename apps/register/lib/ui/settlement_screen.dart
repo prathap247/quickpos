@@ -10,6 +10,7 @@ import '../services.dart';
 import 'cash_count_editor.dart';
 import 'checkout_dialogs.dart';
 import 'theme.dart';
+import 'problems.dart';
 
 /// End of the trading day for this till: count the drawer, enter the card
 /// machine's settlement total, and see both against what QuickPOS took.
@@ -80,13 +81,19 @@ class _SettlementScreenState extends State<SettlementScreen> {
   Future<void> _save() async {
     setState(() => _busy = true);
     final st = _settlement;
-    await s.settlements.save(st);
+    try {
+      await s.settlements.save(st);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        tellCashier('End of day could not be saved on this till ($e). Nothing was lost; try again.', context: context);
+      }
+      return;
+    }
     s.sync?.nudge();
     final report = SettlementReportBuilder(s.store, width: s.networkPrinter?.settings.columns ?? 42).build(st);
-    try {
-      await s.hardware.printer.print(report);
-    } catch (e) {
-      debugPrint('printer: $e');
+    if (!await s.hardware.tryPrint(report) && mounted) {
+      tellCashier('$printerProblem The report is shown on screen.', context: context);
     }
     if (mounted) {
       setState(() {

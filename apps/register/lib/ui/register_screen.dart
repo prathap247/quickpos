@@ -25,6 +25,7 @@ import 'staff_screen.dart';
 import 'stock_screen.dart';
 import 'sync_screen.dart';
 import 'theme.dart';
+import 'problems.dart';
 
 /// The selling screen: search or scan on the left, basket on the right.
 /// On narrow screens (phones, portrait tablets) the basket sits below.
@@ -452,21 +453,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final openOnPay = await svc.settings.get(drawerOnPaySetting) == 'pay';
     // Paper only when the customer asks, unless the shop prints every receipt.
     final printAll = await svc.settings.get(printReceiptsSetting) == 'always';
-    Future<void> printIt(ReceiptDocument r) async {
-      try {
-        await svc.hardware.printer.print(r);
-      } catch (e) {
-        debugPrint('hardware: $e');
-      }
-    }
+    Future<bool> printIt(ReceiptDocument r) => svc.hardware.tryPrint(r);
 
-    if (openOnPay) {
-      try {
-        await svc.hardware.drawer.open();
-      } catch (e) {
-        debugPrint('hardware: $e');
-      }
-    }
+    if (openOnPay && !await svc.hardware.tryOpenDrawer() && mounted) tellCashier(drawerProblem, context: context);
     if (!mounted) return;
     _paying = true;
     final sale = await Navigator.of(context).push<CompletedSale>(
@@ -489,13 +478,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
             svc.sync?.nudge();
             final receipt = svc.receipts.build(s);
             // A printer or drawer fault must never lose a saved sale.
-            try {
-              if (!openOnPay && s.payments.any((p) => p.inDrawer)) await svc.hardware.drawer.open();
-            } catch (e) {
-              debugPrint('hardware: $e');
+            if (!openOnPay && s.payments.any((p) => p.inDrawer) && !await svc.hardware.tryOpenDrawer()) {
+              tellCashier(drawerProblem);
             }
-            if (printAll) await printIt(receipt);
-            return (s, receipt);
+            final printed = printAll && await printIt(receipt);
+            return (s, receipt, printed);
           },
         ),
       ),
