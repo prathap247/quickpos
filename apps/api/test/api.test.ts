@@ -231,6 +231,12 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(r.statusCode, 200);
     assert.match(r.body, /owner sign-in/);
     assert.match(String(r.headers['content-security-policy']), /default-src 'none'/);
+    assert.match(String(r.headers['content-security-policy']), /font-src 'self'/);
+    const font = await app.inject({ url: '/owner/fonts/fraunces-latin-600-normal.woff2' });
+    assert.equal(font.statusCode, 200);
+    assert.equal(font.headers['content-type'], 'font/woff2');
+    assert.match(String(font.headers['cache-control']), /immutable/);
+    assert.equal((await app.inject({ url: '/owner/fonts/..%2F..%2Fpackage.json' })).statusCode, 404);
 
     let f = form({ email: 'owner@test.example', password: 'wrong password' });
     r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': f['content-type'] }, payload: f.payload });

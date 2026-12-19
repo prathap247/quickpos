@@ -144,6 +144,8 @@ Inventory dashboard and low stock email:
 - **Change stock from the owner page**: receive a delivery (with a new cost if it changed), adjust with a reason (damaged, expired, stolen, found...), count, set the product's own alert level, archive or restore. Every change is a stock movement marked "(owner page)" with the owner's name, and tills get the new level at their next sync. Products are archived, never deleted, so sales history and reports stay right.
 - **Daily low stock email**: up to 5 addresses get one email a day at the hour the owner picks (shop time), listing what is out or running low, grouped by supplier, with how many to order. Nothing is sent on a day when nothing is low. Sent through Resend; see "Low stock email" in [docs/deploy.md](docs/deploy.md). SMS and WhatsApp can be added later behind the same Mailer-style interface.
 
+Owner site look: a calm, professional dashboard with Fraunces headings and Plus Jakarta Sans text (served from the API under the SIL Open Font License, in `apps/api/assets/fonts`), navy and gold colours, a side menu on laptops and a top menu on phones, sticky first table column on phones, and subtle fade-in and hover animations that turn off when the device asks for reduced motion.
+
 Not yet: connected card machine (Linkly first), signed installers.
 
 ## Previews on your phone

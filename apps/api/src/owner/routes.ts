@@ -1,6 +1,9 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { randomBytes } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { z } from 'zod';
 import { hashKey, verifyPassword } from '../auth/crypto.js';
 import { DUMMY_HASH, LoginLimiter } from '../auth/routes.js';
@@ -75,6 +78,14 @@ export async function ownerOf(pool: pg.Pool, req: FastifyRequest): Promise<Owner
   return o && { userId: o.user_id, name: o.name, storeId: o.store_id, storeName: o.store_name, tz: o.timezone };
 }
 
+/** The owner pages' fonts (SIL Open Font License), served from this server so the CSP stays 'self'. */
+const fontDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../assets/fonts');
+const FONTS = new Map<string, Buffer>(
+  readdirSync(fontDir)
+    .filter((f) => f.endsWith('.woff2'))
+    .map((f) => [f, readFileSync(path.join(fontDir, f))]),
+);
+
 const DateParam = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 export const ownerRoutes =
@@ -86,13 +97,14 @@ export const ownerRoutes =
       done(null, Object.fromEntries(new URLSearchParams(body as string)));
     });
 
-    app.addHook('onSend', async (_req, reply, payload) => {
+    app.addHook('onSend', async (req, reply, payload) => {
+      if (req.url.startsWith('/owner/fonts/')) return payload;
       reply.header('cache-control', 'no-store');
       reply.header('x-frame-options', 'DENY');
       reply.header('referrer-policy', 'same-origin');
       reply.header(
         'content-security-policy',
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
       );
       return payload;
     });
@@ -103,13 +115,23 @@ export const ownerRoutes =
       page(
         'QuickPOS owner sign-in',
         `<form class="login card" method="post" action="/owner/login">
-          <h2>QuickPOS owner sign-in</h2>
+          <h2>Owner sign-in</h2><p class="mute" style="margin:0 0 6px">Sales, stock and reports for your shop.</p>
           <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="${esc(email)}">
           <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
           <button type="submit">Sign in</button>
           ${error ? `<p class="err" role="alert">${esc(error)}</p>` : ''}
         </form>`,
       );
+
+    app.get('/owner/fonts/:file', async (req, reply) => {
+      const font = FONTS.get((req.params as { file: string }).file);
+      if (!font) return reply.code(404).send();
+      return reply
+        .type('font/woff2')
+        .header('cache-control', 'public, max-age=31536000, immutable')
+        .header('x-content-type-options', 'nosniff')
+        .send(font);
+    });
 
     app.get('/owner', async (req, reply) => {
       const o = await owner(req);
