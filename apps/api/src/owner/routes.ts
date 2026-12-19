@@ -220,7 +220,7 @@ async function stockPage(pool: pg.Pool, o: Owner, q: string): Promise<string> {
     <main>
       <div class="tiles">
         ${`<div class="tile"><b>${money(value)}</b><span>Stock value at cost</span></div>`}
-        ${`<div class="tile"><b class="${out ? 'bad' : ''}">${out}</b><span>Out of stock or below zero</span></div>`}
+        ${`<div class="tile"><b class="${out ? 'bad' : ''}">${out}</b><span>Out of stock</span></div>`}
         ${`<div class="tile"><b>${levels.rows.length}</b><span>Products${q ? ' matching' : ''}</span></div>`}
       </div>
       <section class="card"><h2>Stock on hand (lowest first)</h2>
