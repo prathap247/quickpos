@@ -261,8 +261,8 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
         GROUP BY p.tender ORDER BY total DESC`,
       args,
     ),
-    pool.query<{ id: string; at: string; status: string; total_cents: string; register_id: string; lines: { name: string; quantity: number; unit_price_cents: number }[]; tenders: string | null }>(
-      `SELECT s.id, to_char(s.created_at AT TIME ZONE $3, 'HH24:MI') AS at, s.status, s.total_cents, s.register_id,
+    pool.query<{ id: string; at: string; status: string; total_cents: string; register_id: string; bill_number: number | null; lines: { name: string; quantity: number; unit_price_cents: number }[]; tenders: string | null }>(
+      `SELECT s.id, to_char(s.created_at AT TIME ZONE $3, 'HH24:MI') AS at, s.status, s.total_cents, s.register_id, s.bill_number,
               (SELECT coalesce(json_agg(json_build_object('name', l.name, 'quantity', l.quantity, 'unit_price_cents', l.unit_price_cents) ORDER BY l.id), '[]')
                  FROM sale_lines l WHERE l.sale_id = s.id) AS lines,
               (SELECT string_agg(DISTINCT p.tender, ', ') FROM payments p WHERE p.sale_id = s.id) AS tenders
@@ -305,7 +305,7 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
         .map((l) => `<li>${esc(l.quantity)} × ${esc(l.name)} @ ${money(l.unit_price_cents)}</li>`)
         .join('');
       const tag = s.status === 'completed' ? '' : ` <span class="tag ${esc(s.status)}">${esc(s.status)}</span>`;
-      return `<tr><td>${esc(s.at)}</td><td><details><summary>${s.lines.length} item${s.lines.length === 1 ? '' : 's'}${tag}</summary><ul class="items">${items}</ul></details></td>
+      return `<tr><td>${s.bill_number == null ? '<span class="mute">–</span>' : `<b>${esc(String(s.bill_number).padStart(6, '0'))}</b>`}</td><td>${esc(s.at)}</td><td><details><summary>${s.lines.length} item${s.lines.length === 1 ? '' : 's'}${tag}</summary><ul class="items">${items}</ul></details></td>
         <td>${esc((s.tenders ?? '').split(', ').map((x) => tenderLabel[x] ?? x).join(', '))}</td><td class="mute">…${esc(s.register_id.slice(-4))}</td><td class="n">${money(s.total_cents)}</td></tr>`;
     })
     .join('');
@@ -346,7 +346,7 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
         ${tenders.rows.length ? `<table><tr><th>Type</th><th class="n">Payments</th><th class="n">Total</th></tr>${tenders.rows.map((r) => `<tr><td>${esc(tenderLabel[r.tender] ?? r.tender)}</td><td class="n">${esc(r.n)}</td><td class="n">${money(r.total)}</td></tr>`).join('')}</table>` : '<p class="mute">No payments on this day.</p>'}
       </section>
       <section class="card"><h2>Sales (${sales.rows.length}${sales.rows.length === 300 ? ', latest 300' : ''})</h2>
-        ${sales.rows.length ? `<div class="scroll"><table><tr><th>Time</th><th>Items</th><th>Paid by</th><th>Till</th><th class="n">Total</th></tr>${saleRows}</table></div>` : '<p class="mute">No sales synced for this day yet.</p>'}
+        ${sales.rows.length ? `<div class="scroll"><table><tr><th>Bill</th><th>Time</th><th>Items</th><th>Paid by</th><th>Till</th><th class="n">Total</th></tr>${saleRows}</table></div>` : '<p class="mute">No sales synced for this day yet.</p>'}
       </section>
       <section class="card"><h2>Shifts</h2>
         ${shifts.rows.length ? `<div class="scroll"><table><tr><th>Staff</th><th>Time</th><th class="n">Float</th><th class="n">Expected cash</th><th class="n">Counted</th><th class="n">Over / short</th></tr>${shiftRows}</table></div>` : '<p class="mute">No shifts synced for this day. Shifts arrive when they are closed.</p>'}

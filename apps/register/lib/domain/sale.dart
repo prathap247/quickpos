@@ -195,6 +195,7 @@ class CompletedSale {
         'registerId': registerId,
         'shiftId': shiftId,
         'status': status.name,
+        'number': number,
         if (originalSaleId != null) 'originalSaleId': originalSaleId,
         if (approvedBy != null) 'approvedBy': approvedBy,
         if (memberId != null) 'memberId': memberId,

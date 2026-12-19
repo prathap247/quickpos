@@ -42,6 +42,8 @@ export const SaleInput = z.object({
   originalSaleId: z.string().max(64).nullish(),
   approvedBy: z.string().max(64).nullish(),
   status: z.enum(['completed', 'voided', 'refund']),
+  /** The bill number printed on the receipt, counting up per till. */
+  number: int.min(0).max(2_000_000_000).nullish(),
   createdAt: z.iso.datetime({ offset: true }),
   // 5c cash rounding (±2c) plus a manual round-off of up to 95c in the customer's favour.
   roundingCents: int.min(-99).max(2).default(0),
@@ -98,10 +100,10 @@ export const syncRoutes =
           const t = saleTotals(s);
           const ins = await client.query(
             `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at,
-                                original_sale_id, approved_by, member_id, age_verified)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (id) DO NOTHING`,
+                                original_sale_id, approved_by, member_id, age_verified, bill_number)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (id) DO NOTHING`,
             [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt,
-             s.originalSaleId ?? null, s.approvedBy ?? null, s.memberId ?? null, s.ageVerified],
+             s.originalSaleId ?? null, s.approvedBy ?? null, s.memberId ?? null, s.ageVerified, s.number ?? null],
           );
           if (ins.rowCount === 0) {
             duplicates.push(s.id);

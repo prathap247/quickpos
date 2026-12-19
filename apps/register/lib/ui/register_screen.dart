@@ -705,8 +705,11 @@ class _ProductTile extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text('Cost ${formatCents(p.costCents)}',
-                                maxLines: 1, overflow: TextOverflow.fade, softWrap: false, style: t.labelSmall),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text('Cost ${formatCents(p.costCents)}', style: t.labelSmall),
+                            ),
                             Text(formatBasisPoints(m),
                                 maxLines: 1,
                                 style: t.labelMedium?.copyWith(
@@ -715,8 +718,8 @@ class _ProductTile extends StatelessWidget {
                         )
                       : const SizedBox.shrink(),
                 ),
-                Flexible(
-                  flex: 2,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 112),
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerRight,

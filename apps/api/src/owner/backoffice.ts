@@ -6,6 +6,18 @@ import { costFloorCents, isBelowCost, marginBasisPoints } from '../core/money.js
 import { changeEmail, MIN_PASSWORD, setPassword } from '../auth/accounts.js';
 import { verifyPassword } from '../auth/crypto.js';
 import { saveMember, saveOffer } from '../routes/loyalty.js';
+
+/** "7.5" → 750 basis points; empty → 0; anything outside 0–50% → undefined. */
+export function parsePct(text: string | undefined): number | undefined {
+  const t = (text ?? '').trim().replace(/%$/, '').trim();
+  if (!t) return 0;
+  if (!/^\d{1,2}(\.\d{1,2})?$/.test(t)) return undefined;
+  const bp = Math.round(Number(t) * 100);
+  return bp <= 5000 ? bp : undefined;
+}
+
+/** 750 → "7.5". */
+const pctNum = (bp: number) => String(bp / 100);
 import { saveProduct } from '../routes/products.js';
 import { esc, money, notice, page, parseMoney, plain } from './html.js';
 import { nav, type NavItem, type Owner, ownerOf, sameOrigin, signOut } from './routes.js';
@@ -251,9 +263,9 @@ export const backOfficeRoutes =
 
     async function offersPage(o: Owner, saved?: string, error?: string, form: Form = {}) {
       const [offers, products] = await Promise.all([
-        pool.query<{ id: string; name: string; price_cents: string; shelf: string; cost_cents: string; label: string; members_only: boolean; starts: string | null; ends: string | null; live: boolean; buy_quantity: number; names: string[] | null }>(
+        pool.query<{ id: string; name: string; price_cents: string; shelf: string; cost_cents: string; label: string; members_only: boolean; show_on_receipt: boolean; starts: string | null; ends: string | null; live: boolean; buy_quantity: number; names: string[] | null }>(
           `SELECT o.id, p.name, o.price_cents, o.buy_quantity,
-                  (SELECT array_agg(x.name ORDER BY x.name) FROM products x WHERE x.id = ANY(o.product_ids)) AS names, p.price_cents AS shelf, p.cost_cents, o.label, o.members_only,
+                  (SELECT array_agg(x.name ORDER BY x.name) FROM products x WHERE x.id = ANY(o.product_ids)) AS names, p.price_cents AS shelf, p.cost_cents, o.label, o.members_only, o.show_on_receipt,
                   to_char(o.starts_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS starts, to_char(o.ends_at AT TIME ZONE $2, 'DD Mon HH24:MI') AS ends,
                   (o.starts_at IS NULL OR o.starts_at <= now()) AS live
              FROM offers o JOIN products p ON p.id = o.product_id
@@ -265,7 +277,7 @@ export const backOfficeRoutes =
       ]);
       const rows = offers.rows
         .map(
-          (r) => `<tr><td>${r.buy_quantity > 1 ? `Any ${r.buy_quantity}: ${esc((r.names ?? []).join(', '))}` : esc(r.name)}<div class="mute small" style="margin:0">${esc(r.label)}${r.members_only ? ' · members only' : ''}</div></td>
+          (r) => `<tr><td>${r.buy_quantity > 1 ? `Any ${r.buy_quantity}: ${esc((r.names ?? []).join(', '))}` : esc(r.name)}<div class="mute small" style="margin:0">${[r.label ? esc(r.label) : '', r.members_only ? 'members only' : '', r.show_on_receipt ? 'name on receipt' : 'not on receipt'].filter(Boolean).join(' · ')}</div></td>
           <td class="n">${r.buy_quantity > 1 ? `${r.buy_quantity} for ${money(r.price_cents)}` : `${money(r.price_cents)} <span class="mute">was ${money(r.shelf)}</span>`}</td>
           <td>${r.live ? '<span class="ok">On now</span>' : `Starts ${esc(r.starts)}`}</td><td>${esc(r.ends ?? 'No end')}</td>
           <td><form class="inline" method="post" action="/owner/offers/${encodeURIComponent(r.id)}/end"><button class="danger" type="submit">End</button></form></td></tr>`,
@@ -285,11 +297,13 @@ export const backOfficeRoutes =
           <div class="fields">
             <label>Product (name or barcode)<input name="product" list="products" required value="${v('product')}"></label>
             <label>Offer price incl GST<input name="price" inputmode="decimal" required value="${v('price')}"></label>
-            <label>Shown on receipt<input name="label" maxlength="60" required value="${esc(form.label ?? 'Member special')}"></label>
-            <label>Starts<input name="starts" type="date" value="${v('starts')}"></label>
-            <label>Ends (last day)<input name="ends" type="date" value="${v('ends')}"></label>
+            <label>Offer name for staff (optional)<input name="label" maxlength="60" value="${v('label')}" placeholder="Member special"></label>
+            <label>From (first day)<input name="starts" type="date" value="${v('starts')}"></label>
+            <label>To (last day)<input name="ends" type="date" value="${v('ends')}"></label>
           </div>
-          <div class="actions"><label class="check"><input type="checkbox" name="membersOnly" value="1"${form.product && form.membersOnly !== '1' ? '' : ' checked'}> Members only</label></div>
+          <p class="mute small">Pick any date range. Leave From empty to start now, and To empty for no end date.</p>
+          <div class="actions"><label class="check"><input type="checkbox" name="membersOnly" value="1"${form.product && form.membersOnly !== '1' ? '' : ' checked'}> Members only</label>
+            <label class="check"><input type="checkbox" name="showOnReceipt" value="1"${form.showOnReceipt === '1' ? ' checked' : ''}> Print the offer name on the receipt</label></div>
           <p class="mute">An offer never sells below cost: a lower price is raised to the lowest price that covers cost. Daily near-expiry offers can also be made on a till.</p>
           <div class="actions"><button type="submit">Save offer</button></div>
         </form>
@@ -298,13 +312,14 @@ export const backOfficeRoutes =
           <div class="fields">
             <label>Buy this many<input name="buy" type="number" min="2" max="99" required value="${esc(form.buy ?? '2')}"></label>
             <label>For (total incl GST)<input name="price" inputmode="decimal" required value="${form.buy ? v('price') : ''}"></label>
-            <label>Shown on receipt<input name="label" maxlength="60" required value="${esc(form.buy ? (form.label ?? '') : '')}" placeholder="2 for $5"></label>
-            <label>Starts<input name="starts" type="date" value="${form.buy ? v('starts') : ''}"></label>
-            <label>Ends (last day)<input name="ends" type="date" value="${form.buy ? v('ends') : ''}"></label>
+            <label>Deal name (optional)<input name="label" maxlength="60" value="${esc(form.buy ? (form.label ?? '') : '')}" placeholder="2 for $5"></label>
+            <label>From (first day)<input name="starts" type="date" value="${form.buy ? v('starts') : ''}"></label>
+            <label>To (last day)<input name="ends" type="date" value="${form.buy ? v('ends') : ''}"></label>
           </div>
           <div class="fields" style="margin-top:12px"><label>Products, one name or barcode per line, or a category as "category: Beer"
             <textarea name="products" rows="5" required style="width:100%;margin-top:4px;font:inherit;border:1px solid var(--line);border-radius:8px;padding:8px 10px">${form.buy ? v('products') : ''}</textarea></label></div>
-          <div class="actions"><label class="check"><input type="checkbox" name="membersOnly" value="1"${form.buy && form.membersOnly === '1' ? ' checked' : ''}> Members only</label></div>
+          <div class="actions"><label class="check"><input type="checkbox" name="membersOnly" value="1"${form.buy && form.membersOnly === '1' ? ' checked' : ''}> Members only</label>
+            <label class="check"><input type="checkbox" name="showOnReceipt" value="1"${form.buy && form.showOnReceipt === '1' ? ' checked' : ''}> Print the deal name on the receipt</label></div>
           <p class="mute">A deal never sells below cost: each set is raised to cover the cost of the items in it.</p>
           <div class="actions"><button type="submit">Save deal</button></div>
         </form>`,
@@ -336,7 +351,8 @@ export const backOfficeRoutes =
         id: randomUUID(),
         productId: p.id,
         priceCents: price,
-        label: (f.label ?? '').trim() || 'Special',
+        label: (f.label ?? '').trim(),
+        showOnReceipt: f.showOnReceipt === '1',
         membersOnly: f.membersOnly === '1',
         startsAt: await at(starts, 0),
         endsAt: await at(ends, 1),
@@ -395,6 +411,7 @@ export const backOfficeRoutes =
         buyQuantity: buy,
         priceCents: price,
         label: (f.label ?? '').trim() || `${buy} for ${money(price)}`,
+        showOnReceipt: f.showOnReceipt === '1',
         membersOnly: f.membersOnly === '1',
         startsAt: await at(date.parse(f.starts || undefined), 0),
         endsAt: await at(date.parse(f.ends || undefined), 1),
@@ -425,8 +442,8 @@ export const backOfficeRoutes =
 
     // ---- members ----------------------------------------------------------
     async function membersPage(o: Owner, q: string, saved?: string, error?: string, form: Form = {}) {
-      const { rows } = await pool.query<{ id: string; name: string; phone: string | null; email: string | null; card_code: string | null; joined: string; visits: string; spent: string | null }>(
-        `SELECT m.id, m.name, m.phone, m.email, m.card_code, to_char(m.created_at AT TIME ZONE $3, 'DD Mon YYYY') AS joined,
+      const { rows } = await pool.query<{ id: string; name: string; phone: string | null; email: string | null; card_code: string | null; discount_bp: number; joined: string; visits: string; spent: string | null }>(
+        `SELECT m.id, m.name, m.phone, m.email, m.card_code, m.discount_bp, to_char(m.created_at AT TIME ZONE $3, 'DD Mon YYYY') AS joined,
                 count(s.id) AS visits, sum(s.total_cents) AS spent
            FROM members m LEFT JOIN sales s ON s.member_id = m.id AND s.store_id = m.store_id AND s.status = 'completed'
                 AND s.created_at > now() - interval '90 days'
@@ -438,7 +455,9 @@ export const backOfficeRoutes =
       const list = rows
         .map(
           (m) => `<tr><td>${esc(m.name)}<div class="mute small" style="margin:0">${esc([m.phone, m.email].filter(Boolean).join(' · '))}</div></td>
-          <td>${esc(m.card_code ?? '')}</td><td>${esc(m.joined)}</td><td class="n">${esc(m.visits)}</td><td class="n">${money(m.spent)}</td></tr>`,
+          <td>${esc(m.card_code ?? '')}</td>
+          <td><form class="inline" method="post" action="/owner/members/${encodeURIComponent(m.id)}/discount"><input name="discount" inputmode="decimal" size="4" style="width:5em" value="${m.discount_bp ? esc(pctNum(m.discount_bp)) : ''}" placeholder="0" aria-label="Discount % for ${esc(m.name)}">% <button class="ghost" type="submit">Set</button></form></td>
+          <td>${esc(m.joined)}</td><td class="n">${esc(m.visits)}</td><td class="n">${money(m.spent)}</td></tr>`,
         )
         .join('');
       const v = (k: string) => esc(form[k] ?? '');
@@ -449,7 +468,7 @@ export const backOfficeRoutes =
         `${notice(saved)}${notice(error, true)}
         <div class="tiles"><div class="tile"><b>${esc(count)}</b><span>Members</span></div></div>
         <section class="card"><h2>${q ? `Members matching "${esc(q)}"` : 'Members'}</h2>
-          ${rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Card</th><th>Joined</th><th class="n">Visits (90 days)</th><th class="n">Spent (90 days)</th></tr>${list}</table></div>` : '<p class="mute">No members yet. Sign customers up at the till, or add them here.</p>'}
+          ${rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Card</th><th>Discount</th><th>Joined</th><th class="n">Visits (90 days)</th><th class="n">Spent (90 days)</th></tr>${list}</table></div>` : '<p class="mute">No members yet. Sign customers up at the till, or add them here.</p>'}
         </section>
         <form class="card" method="post" action="/owner/members"><h2>Add member</h2>
           <div class="fields">
@@ -457,7 +476,9 @@ export const backOfficeRoutes =
             <label>Mobile<input name="phone" type="tel" maxlength="30" value="${v('phone')}"></label>
             <label>Email<input name="email" type="email" maxlength="200" value="${v('email')}"></label>
             <label>Member card number<input name="cardCode" maxlength="64" value="${v('cardCode')}"></label>
+            <label>Member discount % (optional)<input name="discount" inputmode="decimal" maxlength="5" value="${v('discount')}" placeholder="e.g. 5"></label>
           </div>
+          <p class="mute small">A member discount comes off the shelf price of every item. The till uses whichever is lowest: the discount, the member price or an offer. It never goes below cost.</p>
           <div class="actions"><button type="submit">Add member</button></div>
         </form>`,
         { action: '/owner/members', q, placeholder: 'Name, phone or card' },
@@ -476,6 +497,8 @@ export const backOfficeRoutes =
       if (!o) return;
       const f = (req.body ?? {}) as Form;
       if (!f.name?.trim()) return membersPage(o, '', undefined, 'Enter a name.', f);
+      const discountBp = parsePct(f.discount);
+      if (discountBp === undefined) return membersPage(o, '', undefined, 'Discount is a percent from 0 to 50, like 5 or 7.5.', f);
       const phoneDigits = (f.phone ?? '').replace(/[^0-9]/g, '');
       if (f.phone?.trim() && phoneDigits.length < 8) return membersPage(o, '', undefined, 'That phone number looks short.', f);
       if (phoneDigits) {
@@ -493,6 +516,7 @@ export const backOfficeRoutes =
           email: f.email?.trim() || null,
           cardCode: f.cardCode?.trim() || null,
           active: true,
+          discountBp,
         });
         await client.query(err ? 'ROLLBACK' : 'COMMIT');
       } finally {
@@ -500,6 +524,21 @@ export const backOfficeRoutes =
       }
       if (err) return membersPage(o, '', undefined, err, f);
       return reply.redirect(`/owner/members?saved=${encodeURIComponent(`Added ${f.name.trim()}`)}`, 303);
+    });
+
+    app.post('/owner/members/:id/discount', async (req, reply) => {
+      const o = await guard(pool, req, reply, true);
+      if (!o) return;
+      const { id } = req.params as { id: string };
+      const discountBp = parsePct(((req.body ?? {}) as Form).discount);
+      if (discountBp === undefined) return membersPage(o, '', undefined, 'Discount is a percent from 0 to 50, like 5 or 7.5.');
+      const r = await pool.query<{ name: string }>(
+        `UPDATE members SET discount_bp = $3, updated_at = clock_timestamp() WHERE id = $1 AND store_id = $2 AND active RETURNING name`,
+        [id, o.storeId, discountBp],
+      );
+      if (!r.rows[0]) return membersPage(o, '', undefined, 'That member was not found.');
+      const msg = discountBp ? `${r.rows[0].name} now gets ${pctNum(discountBp)}% off.` : `${r.rows[0].name} has no member discount now.`;
+      return reply.redirect(`/owner/members?saved=${encodeURIComponent(msg)}`, 303);
     });
 
     // ---- account ----------------------------------------------------------
