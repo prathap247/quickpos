@@ -180,6 +180,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('tender-5000')));
       await tester.pump();
+      await tester.ensureVisible(find.byKey(const Key('complete-sale')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('complete-sale')));
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(find.byKey(const Key('change-final'))).data, r'$25.00');

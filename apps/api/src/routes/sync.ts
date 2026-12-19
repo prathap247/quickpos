@@ -43,7 +43,8 @@ export const SaleInput = z.object({
   approvedBy: z.string().max(64).nullish(),
   status: z.enum(['completed', 'voided', 'refund']),
   createdAt: z.iso.datetime({ offset: true }),
-  roundingCents: int.min(-2).max(2).default(0),
+  // 5c cash rounding (±2c) plus a manual round-off of up to 95c in the customer's favour.
+  roundingCents: int.min(-99).max(2).default(0),
   lines: z.array(SaleLine).min(1).max(500),
   payments: z.array(Payment).max(10).default([]),
   memberId: z.string().max(64).nullish(),

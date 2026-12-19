@@ -201,7 +201,8 @@ class Basket extends ChangeNotifier {
 
   bool get needsAgeCheck => !ageVerified && _lines.any((l) => l.ageRestricted);
 
-  PriceChoice _priceOf(Product p) => pricer.priceFor(p, member: _member != null, at: _clock());
+  PriceChoice _priceOf(Product p) =>
+      pricer.priceFor(p, member: _member != null, memberDiscountBp: _member?.discountBp ?? 0, at: _clock());
 
   /// Adds or removes the member and re-prices lines not changed by hand.
   void setMember(Member? m) {

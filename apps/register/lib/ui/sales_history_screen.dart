@@ -55,7 +55,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Sales')),
+      appBar: AppBar(title: const Text('Bills')),
       body: Column(children: [
         Padding(
           padding: const EdgeInsets.all(12),
@@ -65,7 +65,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(
               prefixIcon: Icon(Icons.search),
-              hintText: 'Receipt number (leave empty for recent sales)',
+              hintText: 'Bill number (leave empty for recent bills)',
             ),
             onChanged: (_) => _load(),
           ),
@@ -83,7 +83,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                         return ListTile(
                           key: Key('sale-${s.number}'),
                           leading: Icon(s.isRefund ? Icons.undo : Icons.receipt_long_outlined),
-                          title: Text('${s.isRefund ? 'Refund' : 'Sale'} ${s.number}'),
+                          title: Text('${s.isRefund ? 'Refund' : 'Bill'} ${s.number}'),
                           subtitle: Text(_when(s.createdAt)),
                           trailing: Text(formatCents(s.totalCents), style: t.titleMedium),
                           onTap: () async {
@@ -156,7 +156,7 @@ class _SaleDetailScreenState extends State<SaleDetailScreen> {
     final receipt = widget.services.receipts.build(s, originalNumber: _originalNumber);
     final returnedAny = _returned.values.any((q) => q > 0);
     return Scaffold(
-      appBar: AppBar(title: Text('${s.isRefund ? 'Refund' : 'Sale'} ${s.number}')),
+      appBar: AppBar(title: Text('${s.isRefund ? 'Refund' : 'Bill'} ${s.number}')),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(

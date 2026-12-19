@@ -126,13 +126,18 @@ class Pricer {
 
   List<Offer> offersFor(String productId) => _byProduct[productId] ?? const [];
 
-  PriceChoice priceFor(Product p, {required bool member, required DateTime at}) {
+  PriceChoice priceFor(Product p, {required bool member, required DateTime at, int memberDiscountBp = 0}) {
     var best = PriceChoice(p.priceCents);
     void consider(int price, String note) {
       if (price < best.priceCents) best = PriceChoice(price, note);
     }
 
     if (member && p.memberPriceCents != null) consider(p.memberPriceCents!, 'Member price');
+    if (member && memberDiscountBp > 0) {
+      final off = (p.priceCents * memberDiscountBp + 5000) ~/ 10000;
+      final pct = memberDiscountBp % 100 == 0 ? '${memberDiscountBp ~/ 100}' : (memberDiscountBp / 100).toString();
+      consider(p.priceCents - off, 'Member $pct% off');
+    }
     for (final o in offersFor(p.id)) {
       if (o.liveAt(at) && (!o.membersOnly || member)) consider(o.priceCents, o.label);
     }

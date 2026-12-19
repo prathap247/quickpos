@@ -34,27 +34,42 @@ class ReceiptBuilder {
     out.add('');
     if (copy) center('*** COPY ***');
     center(sale.isRefund ? 'REFUND / ADJUSTMENT NOTE' : 'TAX INVOICE');
-    lr('${sale.isRefund ? 'Refund' : 'Sale'} ${sale.number.toString().padLeft(6, '0')}', _date(sale.createdAt));
-    if (originalNumber != null) lr('For sale ${originalNumber.toString().padLeft(6, '0')}', '');
+    lr('${sale.isRefund ? 'Refund' : 'Bill'} ${sale.number.toString().padLeft(6, '0')}', _date(sale.createdAt));
+    if (originalNumber != null) lr('For bill ${originalNumber.toString().padLeft(6, '0')}', '');
     out.add(rule);
 
-    if (sale.memberName != null) lr('Member: ${sale.memberName}', '');
+    if (sale.memberName != null) {
+      lr('Member: ${sale.memberName}', '');
+      out.add(rule);
+    }
+    // Quantity has its own column on the left so it is easy to read:
+    // QTY ITEM                  EACH    TOTAL
+    final showEach = width >= 40;
+    const qtyW = 4, totalW = 9, eachW = 8;
+    final nameW = width - qtyW - totalW - (showEach ? eachW : 0);
+    String fit(String s, int w) => s.length > w ? s.substring(0, w) : s.padRight(w);
+    String row(String qty, String name, String each, String total) =>
+        '${qty.padLeft(qtyW - 1)} ${fit(name, nameW)}${showEach ? each.padLeft(eachW) : ''}${total.padLeft(totalW)}';
+    out.add(row('QTY', 'ITEM', 'EACH', 'TOTAL'));
     for (final l in sale.lines) {
       final name = '${l.name}${l.gstFree ? ' *' : ''}';
-      if (l.weightGrams != null) {
-        out.add(name.length > width ? name.substring(0, width) : name);
-        final was = l.unitPriceCents != l.shelfPriceCents ? ' (was ${formatCents(l.shelfPriceCents)})' : '';
-        lr('  ${l.quantity < 0 ? '-' : ''}${formatKg(l.weightGrams!)}$was', formatCents(l.totalCents));
-      } else if (l.quantity == 1 && l.unitPriceCents == l.shelfPriceCents) {
-        lr(name, formatCents(l.totalCents));
-      } else {
-        out.add(name.length > width ? name.substring(0, width) : name);
-        final was = l.unitPriceCents != l.shelfPriceCents
-            ? ' (was ${formatCents(l.shelfPriceCents)})'
-            : '';
-        lr('  ${l.quantity} x ${formatCents(l.unitPriceCents)}$was', formatCents(l.totalCents));
+      final weighed = l.weightGrams != null;
+      final qty = weighed ? (l.quantity < 0 ? '-1' : '1') : '${l.quantity}';
+      final each = weighed ? '' : formatCents(l.unitPriceCents);
+      out.add(row(qty, name, each, formatCents(l.totalCents)));
+      final indent = ' ' * qtyW;
+      // The rest of a long name wraps under the item column.
+      for (var rest = name.length > nameW ? name.substring(nameW) : ''; rest.isNotEmpty;
+          rest = rest.length > nameW ? rest.substring(nameW) : '') {
+        out.add(indent + (rest.length > nameW ? rest.substring(0, nameW) : rest));
       }
-      if (l.priceNote != null) out.add('  ${l.priceNote}');
+      if (weighed) {
+        out.add('$indent${formatKg(l.weightGrams!)} @ ${formatCents(l.unitPriceCents)}/kg');
+      } else if (!showEach && l.quantity != 1) {
+        out.add('$indent@ ${formatCents(l.unitPriceCents)} each');
+      }
+      if (l.unitPriceCents != l.shelfPriceCents && !weighed) out.add('${indent}was ${formatCents(l.shelfPriceCents)}');
+      if (l.priceNote != null) out.add('$indent${l.priceNote}');
     }
 
     out.add(rule);

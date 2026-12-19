@@ -456,7 +456,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           if (widget.services.sync != null) SyncIndicator(services: widget.services, session: widget.session),
           IconButton(
             key: const Key('open-sales'),
-            tooltip: 'Sales and returns',
+            tooltip: 'Bills and returns',
             icon: const Icon(Icons.receipt_long_outlined),
             onPressed: () async {
               await Navigator.of(context).push(MaterialPageRoute(
@@ -704,9 +704,16 @@ class _ProductTile extends StatelessWidget {
                         )
                       : const SizedBox.shrink(),
                 ),
-                Text(formatCents(p.priceCents) + (p.soldByWeight ? '/kg' : ''),
-                    key: Key('tile-price-${p.id}'),
-                    style: t.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: scheme.primary)),
+                Flexible(
+                  flex: 2,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(formatCents(p.priceCents) + (p.soldByWeight ? '/kg' : ''),
+                        key: Key('tile-price-${p.id}'),
+                        style: t.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: scheme.primary)),
+                  ),
+                ),
               ]),
             ],
           ),

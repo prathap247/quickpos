@@ -37,6 +37,7 @@ class _MemberDialogState extends State<MemberDialog> {
   final _phone = TextEditingController();
   final _email = TextEditingController();
   final _card = TextEditingController();
+  final _discount = TextEditingController();
   List<Member> _results = const [];
   bool _adding = false;
   String? _error;
@@ -44,15 +45,22 @@ class _MemberDialogState extends State<MemberDialog> {
 
   @override
   void dispose() {
-    for (final c in [_query, _name, _phone, _email, _card]) {
+    for (final c in [_query, _name, _phone, _email, _card, _discount]) {
       c.dispose();
     }
     super.dispose();
   }
 
+  @override
+  void initState() {
+    super.initState();
+    _search('');
+  }
+
+  /// An empty search lists every member, so names are always in view.
   Future<void> _search(String q) async {
     final seq = ++_seq;
-    final r = q.trim().isEmpty ? <Member>[] : await widget.repo.search(q);
+    final r = await widget.repo.search(q, limit: 200);
     if (mounted && seq == _seq) setState(() => _results = r);
   }
 
@@ -92,12 +100,16 @@ class _MemberDialogState extends State<MemberDialog> {
     if (card.isNotEmpty && await widget.repo.byCode(card) != null) {
       return setState(() => _error = 'This card is already used');
     }
+    final pct = _discount.text.trim().replaceAll('%', '');
+    final discount = pct.isEmpty ? 0 : ((double.tryParse(pct) ?? -1) * 100).round();
+    if (discount < 0 || discount > 5000) return setState(() => _error = 'Discount is a percent from 0 to 50');
     final m = Member(
       id: widget.newId(),
       name: name,
       phone: phone.isEmpty ? null : phone,
       email: _email.text.trim().isEmpty ? null : _email.text.trim(),
       cardCode: card.isEmpty ? null : card,
+      discountBp: discount,
     );
     await widget.repo.save(m);
     if (mounted) Navigator.pop(context, PickMember(m));
@@ -108,7 +120,7 @@ class _MemberDialogState extends State<MemberDialog> {
     return AlertDialog(
       title: Text(_adding ? 'New member' : 'Member'),
       content: SizedBox(
-        width: 400,
+        width: 440,
         child: _adding ? _form() : _finder(),
       ),
       actions: _adding
@@ -140,22 +152,37 @@ class _MemberDialogState extends State<MemberDialog> {
         ),
         const SizedBox(height: 8),
         ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 260),
+          constraints: const BoxConstraints(maxHeight: 360),
           child: _results.isEmpty
               ? Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Text(_query.text.trim().isEmpty ? 'Scan the member card or type to search' : 'No member found'),
+                  child: Text(_query.text.trim().isEmpty ? 'No members yet. Tap New member to add one.' : 'No member found'),
                 )
-              : ListView(shrinkWrap: true, children: [
-                  for (final m in _results)
-                    ListTile(
+              : ListView.separated(
+                  key: const Key('member-list'),
+                  shrinkWrap: true,
+                  itemCount: _results.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (context, i) {
+                    final m = _results[i];
+                    final t = Theme.of(context).textTheme;
+                    return ListTile(
                       key: Key('member-${m.id}'),
-                      leading: const Icon(Icons.card_membership_outlined),
-                      title: Text(m.name),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                      leading: CircleAvatar(child: Text(m.name.isEmpty ? '?' : m.name.characters.first.toUpperCase())),
+                      title: Text(m.name, style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
                       subtitle: Text([m.phone, m.cardCode].whereType<String>().join(' · ')),
+                      trailing: m.discountBp > 0
+                          ? Chip(
+                              key: Key('member-discount-${m.id}'),
+                              label: Text('${m.discountText} off'),
+                              visualDensity: VisualDensity.compact)
+                          : null,
+                      selected: widget.current?.id == m.id,
                       onTap: () => Navigator.pop(context, PickMember(m)),
-                    ),
-                ]),
+                    );
+                  },
+                ),
         ),
       ]);
 
@@ -183,6 +210,15 @@ class _MemberDialogState extends State<MemberDialog> {
             key: const Key('member-card'),
             controller: _card,
             decoration: const InputDecoration(labelText: 'Member card number (optional)')),
+        const SizedBox(height: 8),
+        TextField(
+            key: const Key('member-discount'),
+            controller: _discount,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(
+                labelText: 'Member discount % (optional)',
+                suffixText: '%',
+                helperText: 'Off the shelf price on every item. Never below cost.')),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
