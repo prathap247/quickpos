@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:quickpos_register/data/demo_catalogue.dart';
@@ -187,4 +188,63 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('change-final'))).data, r'$25.00');
     });
   }
+
+  group('checkout speed', () {
+    testWidgets('one tap exact cash from the basket, then next customer by itself', (tester) async {
+      final sales = MemorySaleRepository();
+      final basket = await pump(tester, sales: sales);
+      await tester.tap(find.byKey(const Key('product-p-chips-175'))); // $4.95
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('quick-cash')));
+      await tester.pumpAndSettle();
+      expect(sales.sales.single.payments.single.amountCents, 495);
+      expect(find.byKey(const Key('print-receipt')), findsOneWidget, reason: 'paper only on request');
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(basket.isEmpty, isTrue);
+      expect(find.byKey(const Key('search-field')), findsOneWidget);
+    });
+
+    testWidgets('stay on the done screen when asked', (tester) async {
+      await pump(tester);
+      await tester.tap(find.byKey(const Key('product-p-chips-175')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('quick-cash')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('stay-here')));
+      await tester.pump(const Duration(seconds: 6));
+      expect(find.byKey(const Key('change-final')), findsOneWidget);
+    });
+
+    testWidgets('6× then scan adds six', (tester) async {
+      final basket = await pump(tester);
+      await tester.enterText(find.byKey(const Key('search-field')), '6*');
+      await tester.pump();
+      expect(find.byKey(const Key('multiplier')), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('search-field')), '6*9300675024235');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(basket.lines.single.quantity, 6);
+      // The next scan is one again.
+      await tester.enterText(find.byKey(const Key('search-field')), '9300675024235');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(basket.lines.single.quantity, 7);
+    });
+
+    testWidgets('quick keys show what sold most at this hour; F1 pays exact cash', (tester) async {
+      final sales = MemorySaleRepository();
+      await pump(tester, sales: sales);
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.byKey(const Key('product-p-bananas')));
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.f1);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('next-customer')));
+        await tester.pumpAndSettle();
+      }
+      expect(sales.sales, hasLength(2));
+      expect(find.byKey(const Key('quick-key-p-bananas')), findsOneWidget);
+    });
+  });
 }

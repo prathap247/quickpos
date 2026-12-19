@@ -11,6 +11,7 @@ import '../domain/basket.dart';
 import '../domain/offer.dart';
 import '../domain/product.dart';
 import '../domain/scale_barcode.dart';
+import '../hardware/hardware.dart';
 import '../domain/sale.dart';
 import '../services.dart';
 import 'checkout_dialogs.dart';
@@ -58,6 +59,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Timer? _debounce;
   int _searchSeq = 0;
   int _parkedCount = 0;
+  bool _paying = false;
+  int? _multiplier;
+  List<Product> _quickKeys = const [];
   Timer? _idle;
   Duration? _autoLock;
 
@@ -71,7 +75,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _loadOffers();
     _countParked();
     _loadCategories();
+    _loadQuickKeys();
     _search('');
+  }
+
+  /// The items sold most around this hour over the last four weeks.
+  Future<void> _loadQuickKeys() async {
+    final svc = widget.services;
+    final now = svc.clock();
+    final ids = await svc.sales.topProductIds(since: now.subtract(const Duration(days: 28)), hour: now.hour);
+    final products = <Product>[];
+    for (final id in ids) {
+      final p = await svc.products.byId(id);
+      if (p != null) products.add(p);
+    }
+    if (mounted) setState(() => _quickKeys = products);
   }
 
   /// Offers change from the offers screen or a sync: re-price the basket.
@@ -186,9 +204,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
     });
   }
 
+  /// F1 exact cash, F2 card, F3 member, F4 park, F5 pay screen. Only while
+  /// the sale screen is on top.
   bool _onKey(KeyEvent e) {
     _activity();
-    return false;
+    if (e is! KeyDownEvent || !mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return false;
+    final k = e.logicalKey;
+    if (k == LogicalKeyboardKey.f1) {
+      _pay(quick: Tender.cash);
+    } else if (k == LogicalKeyboardKey.f2) {
+      _pay(quick: Tender.card);
+    } else if (k == LogicalKeyboardKey.f3) {
+      _member();
+    } else if (k == LogicalKeyboardKey.f4) {
+      _park();
+    } else if (k == LogicalKeyboardKey.f5) {
+      _pay();
+    } else {
+      return false;
+    }
+    return true;
   }
 
   @override
@@ -225,7 +260,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _queryFocus.requestFocus();
   }
 
+  static final _timesOnly = RegExp(r'^\s*(\d{1,3})\s*[*xX×]\s*$');
+  static final _timesCode = RegExp(r'^\s*(\d{1,3})\s*[*xX×]\s*(\S.*)$');
+
   void _onQueryChanged(String q) {
+    final m = _timesOnly.firstMatch(q);
+    if (m != null) {
+      final n = int.parse(m.group(1)!);
+      setState(() => _multiplier = n > 1 ? n : null);
+      return;
+    }
+    if (q.isEmpty && _multiplier != null) setState(() => _multiplier = null);
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 120), () => _search(q));
   }
@@ -233,8 +278,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
   /// Enter in the search box: a scanner typing a barcode, or a cashier
   /// picking the only match.
   Future<void> _handleCode(String code) async {
-    final text = code.trim();
-    if (text.isEmpty) return;
+    var text = code.trim();
+    final times = _timesCode.firstMatch(text);
+    if (times != null) {
+      final n = int.parse(times.group(1)!);
+      _multiplier = n > 1 ? n : null;
+      text = times.group(2)!.trim();
+    }
+    if (text.isEmpty || _timesOnly.hasMatch(text)) return;
     final products = widget.services.products;
     final byBarcode = await products.findByBarcode(text);
     // A price or weight label from a deli or produce scale.
@@ -299,6 +350,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Future<void> _add(Product p, {ScaleLabel? label}) async {
+    // "6×" typed before a scan adds six at once (not for weighed items).
+    final times = p.soldByWeight ? 1 : (_multiplier ?? 1);
+    if (_multiplier != null) setState(() => _multiplier = null);
     final BasketLine line;
     if (p.soldByWeight) {
       final grams = label != null ? label.grams : await askWeight(context, p);
@@ -309,6 +363,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       line = _basket.addWeighed(p, grams: grams, labelPriceCents: label?.priceCents);
     } else {
       line = _basket.add(p);
+      if (times > 1) _basket.setQuantity(line.lineId, line.quantity + times - 1);
     }
     _query.clear();
     _search('');
@@ -316,8 +371,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
       final ok = await confirmAge(context, item: p.name, today: widget.services.clock());
       if (ok) {
         _basket.ageVerified = true;
-      } else if (line.quantity > 1) {
-        _basket.setQuantity(line.lineId, line.quantity - 1);
+      } else if (line.quantity > times) {
+        _basket.setQuantity(line.lineId, line.quantity - times);
       } else {
         _basket.remove(line.lineId);
       }
@@ -360,8 +415,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return true;
   }
 
-  Future<void> _pay() async {
-    if (_basket.isEmpty) return;
+  Future<void> _pay({Tender? quick}) async {
+    if (_basket.isEmpty || _paying) return;
     if (_basket.needsAgeCheck) {
       final item = _basket.lines.firstWhere((l) => l.ageRestricted).name;
       if (!await confirmAge(context, item: item, today: widget.services.clock())) return;
@@ -371,6 +426,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final svc = widget.services;
     // Shops can choose to open the drawer as soon as Pay is tapped.
     final openOnPay = await svc.settings.get(drawerOnPaySetting) == 'pay';
+    // Paper only when the customer asks, unless the shop prints every receipt.
+    final printAll = await svc.settings.get(printReceiptsSetting) == 'always';
+    Future<void> printIt(ReceiptDocument r) async {
+      try {
+        await svc.hardware.printer.print(r);
+      } catch (e) {
+        debugPrint('hardware: $e');
+      }
+    }
+
     if (openOnPay) {
       try {
         await svc.hardware.drawer.open();
@@ -379,6 +444,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       }
     }
     if (!mounted) return;
+    _paying = true;
     final sale = await Navigator.of(context).push<CompletedSale>(
       MaterialPageRoute(
         fullscreenDialog: true,
@@ -386,6 +452,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
           totalCents: _basket.totalCents,
           terminal: svc.hardware.terminal,
           newId: svc.newId,
+          quick: quick,
+          printed: printAll,
+          onPrint: printIt,
           onComplete: (plan) async {
             final s = svc.checkout.sale(_basket, plan,
                 number: await svc.sales.nextNumber(),
@@ -396,16 +465,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
             // A printer or drawer fault must never lose a saved sale.
             try {
               if (!openOnPay && s.payments.any((p) => p.inDrawer)) await svc.hardware.drawer.open();
-              await svc.hardware.printer.print(receipt);
             } catch (e) {
               debugPrint('hardware: $e');
             }
+            if (printAll) await printIt(receipt);
             return (s, receipt);
           },
         ),
       ),
     );
+    _paying = false;
     if (sale != null) {
+      _loadQuickKeys();
       _basket.clear();
       _query.clear();
       _search('');
@@ -528,12 +599,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
           categories: _categories,
           category: _category,
           onCategory: _pickCategory,
+          quickKeys: _quickKeys,
+          multiplier: _multiplier,
         );
         final basket = ListenableBuilder(
           listenable: _basket,
           builder: (_, _) => _BasketPane(
             basket: _basket,
             onPay: _pay,
+            onQuick: (t) => _pay(quick: t),
             onMember: _member,
             onPark: _park,
             onRecall: _recall,
@@ -571,6 +645,8 @@ class _CataloguePane extends StatelessWidget {
     required this.categories,
     required this.category,
     required this.onCategory,
+    required this.quickKeys,
+    required this.multiplier,
   });
 
   final TextEditingController query;
@@ -583,6 +659,8 @@ class _CataloguePane extends StatelessWidget {
   final List<String> categories;
   final String? category;
   final ValueChanged<String?> onCategory;
+  final List<Product> quickKeys;
+  final int? multiplier;
 
   @override
   Widget build(BuildContext context) {
@@ -613,6 +691,46 @@ class _CataloguePane extends StatelessWidget {
           onChanged: onChanged,
           onSubmitted: onSubmitted,
         ),
+        if (multiplier != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Chip(
+                key: const Key('multiplier'),
+                avatar: const Icon(Icons.close, size: 16),
+                label: Text('$multiplier × next item. Scan or tap it.'),
+              ),
+            ),
+          ),
+        if (quickKeys.isNotEmpty && category == null && query.text.isEmpty) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 44,
+            child: ListView(
+              key: const Key('quick-keys'),
+              scrollDirection: Axis.horizontal,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Center(child: Icon(Icons.bolt, color: scheme.primary)),
+                ),
+                for (final p in quickKeys)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: FilledButton.tonal(
+                      key: Key('quick-key-${p.id}'),
+                      style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 44), padding: const EdgeInsets.symmetric(horizontal: 14)),
+                      onPressed: () => onTap(p),
+                      child: Text('${p.name}  ${formatCents(p.priceCents)}',
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         if (categories.isNotEmpty) ...[
           const SizedBox(height: 10),
           SizedBox(
@@ -744,12 +862,14 @@ class _BasketPane extends StatelessWidget {
       required this.onQuantity,
       required this.onPrice,
       required this.onPay,
+      required this.onQuick,
       required this.onMember,
       required this.onPark,
       required this.onRecall,
       required this.parkedCount});
   final Basket basket;
   final VoidCallback onPay;
+  final ValueChanged<Tender> onQuick;
   final VoidCallback onMember;
   final VoidCallback onPark;
   final VoidCallback onRecall;
@@ -839,22 +959,45 @@ class _BasketPane extends StatelessWidget {
                   style: t.bodyMedium),
             ),
           const SizedBox(height: 12),
+          // One tap for the two most common endings: exact cash, or card.
+          Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                key: const Key('quick-cash'),
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1F7A3A), minimumSize: const Size(0, 56)),
+                onPressed: basket.isEmpty ? null : () => onQuick(Tender.cash),
+                icon: const Icon(Icons.payments_outlined),
+                label: FittedBox(child: Text('Exact cash ${formatCents(basket.cashTotalCents)}')),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: FilledButton.icon(
+                key: const Key('quick-card'),
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 56)),
+                onPressed: basket.isEmpty ? null : () => onQuick(Tender.card),
+                icon: const Icon(Icons.credit_card),
+                label: FittedBox(child: Text('Card ${formatCents(basket.totalCents)}')),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 8),
           Row(children: [
             Expanded(
               child: OutlinedButton(
                 onPressed: basket.isEmpty ? null : basket.clear,
-                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
                 child: const Text('Clear'),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               flex: 2,
-              child: FilledButton(
+              child: FilledButton.tonal(
                 key: const Key('pay'),
-                // Cash now; card terminal, transfer and delivery tenders in M4.
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
                 onPressed: basket.isEmpty ? null : onPay,
-                child: Text('Pay ${formatCents(basket.totalCents)}'),
+                child: FittedBox(child: Text('Pay ${formatCents(basket.totalCents)} · change, split, other')),
               ),
             ),
           ]),

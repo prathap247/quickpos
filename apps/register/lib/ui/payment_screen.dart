@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'checkout_dialogs.dart';
@@ -22,11 +24,28 @@ class PaymentScreen extends StatefulWidget {
     required this.onComplete,
     required this.terminal,
     required this.newId,
+    this.quick,
+    this.printed = true,
+    this.onPrint,
+    this.autoNext = const Duration(seconds: 4),
   });
   final int totalCents;
   final CompletePayment onComplete;
   final PaymentTerminal terminal;
   final String Function() newId;
+
+  /// One-tap pay from the basket: cash takes exact cash at once, card goes
+  /// straight to the card machine. Null opens the screen to choose.
+  final Tender? quick;
+
+  /// Whether the receipt was already printed. If not, the done screen offers
+  /// a Print receipt button that calls [onPrint].
+  final bool printed;
+  final Future<void> Function(ReceiptDocument receipt)? onPrint;
+
+  /// The done screen moves on to the next customer by itself after this
+  /// long. Null waits for a tap.
+  final Duration? autoNext;
 
   @override
   State<PaymentScreen> createState() => _PaymentScreenState();
@@ -47,14 +66,47 @@ class _PaymentScreenState extends State<PaymentScreen> {
 
   int get _tendered => _taps.fold(0, (s, c) => s + c);
 
+  Timer? _next;
+  int _nextIn = 0;
+  bool _printedNow = false;
+
   @override
   void initState() {
     super.initState();
     _resetFields();
+    final quick = widget.quick;
+    if (quick == Tender.cash) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _cash(_plan.cashDue.dueCents));
+    } else if (quick == Tender.card) {
+      _method = Tender.card;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _card());
+    }
+  }
+
+  /// Counts down on the done screen, then goes to the next customer.
+  void _startAutoNext() {
+    final d = widget.autoNext;
+    if (d == null) return;
+    _nextIn = d.inSeconds;
+    _next = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
+      if (--_nextIn <= 0) {
+        t.cancel();
+        Navigator.of(context).pop(_sale);
+      } else {
+        setState(() {});
+      }
+    });
+  }
+
+  void _stayHere() {
+    _next?.cancel();
+    setState(() => _next = null);
   }
 
   @override
   void dispose() {
+    _next?.cancel();
     _amount.dispose();
     _reference.dispose();
     super.dispose();
@@ -91,6 +143,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
           _sale = sale;
           _receipt = receipt;
         });
+        _startAutoNext();
       }
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not save the sale: $e');
@@ -598,7 +651,21 @@ class _PaymentScreenState extends State<PaymentScreen> {
             ),
         ]),
         const SizedBox(height: 8),
-        Text('Receipt printed.', textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: scheme.onSurfaceVariant)),
+        if (widget.printed || _printedNow)
+          Text('Receipt printed.', textAlign: TextAlign.center, style: t.bodyMedium?.copyWith(color: scheme.onSurfaceVariant))
+        else if (widget.onPrint != null)
+          Center(
+            child: OutlinedButton.icon(
+              key: const Key('print-receipt'),
+              onPressed: () async {
+                _stayHere();
+                await widget.onPrint!(_receipt!);
+                if (mounted) setState(() => _printedNow = true);
+              },
+              icon: const Icon(Icons.print_outlined),
+              label: const Text('Print receipt'),
+            ),
+          ),
         const SizedBox(height: 24),
         FilledButton.icon(
           key: const Key('next-customer'),
@@ -606,8 +673,10 @@ class _PaymentScreenState extends State<PaymentScreen> {
           style: FilledButton.styleFrom(minimumSize: const Size(0, 64), textStyle: const TextStyle(fontSize: 20)),
           onPressed: () => Navigator.of(context).pop(sale),
           icon: const Icon(Icons.arrow_forward),
-          label: const Text('Next customer'),
+          label: Text(_next != null ? 'Next customer ($_nextIn)' : 'Next customer'),
         ),
+        if (_next != null)
+          TextButton(key: const Key('stay-here'), onPressed: _stayHere, child: const Text('Stay on this screen')),
       ],
     );
     return LayoutBuilder(builder: (context, c) {
