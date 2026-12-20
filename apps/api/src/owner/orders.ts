@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { esc, fidField, formId, money, notice, parseMoney, plain } from './html.js';
 import { guard, shell } from './backoffice.js';
+import { isEmail, type Mailer } from '../alerts/email.js';
+import { inTransaction } from '../db/pool.js';
 import type { Owner } from './routes.js';
 
 type Form = Record<string, string | undefined>;
@@ -14,8 +16,64 @@ const STATUS: Record<string, string> = { draft: 'Draft', ordered: 'Ordered', rec
  * suggested from what is running low), is marked ordered, and is received:
  * receiving adds the stock and updates each product's cost.
  */
+/**
+ * Receives an ordered purchase order once, inside the caller's transaction:
+ * a stock move per line with [received] units (by line id; a line left out
+ * counts as ordered) and the new cost on each product. False when the order
+ * is not in this store or not waiting to be received.
+ */
+export async function receiveOrder(
+  client: pg.PoolClient,
+  storeId: string,
+  orderId: string,
+  received: (line: { id: string; product_id: string; quantity: number; unit_cost_cents: number }) => { qty: number; cost: number },
+  staffName: string,
+): Promise<boolean> {
+  const h = await client.query<{ number: number }>(
+    `SELECT number FROM purchase_orders WHERE id = $1 AND store_id = $2 AND status = 'ordered' FOR UPDATE`,
+    [orderId, storeId],
+  );
+  if (!h.rows[0]) return false;
+  const lines = (await client.query<{ id: string; product_id: string; quantity: number; unit_cost_cents: string }>(
+    `SELECT id, product_id, quantity, unit_cost_cents FROM purchase_order_lines WHERE order_id = $1`, [orderId],
+  )).rows;
+  for (const l of lines) {
+    const { qty: q, cost: c } = received({ ...l, unit_cost_cents: Number(l.unit_cost_cents) });
+    await client.query(`UPDATE purchase_order_lines SET received_qty = $2, unit_cost_cents = $3 WHERE id = $1`, [l.id, q, c]);
+    if (q > 0) {
+      await client.query(
+        `INSERT INTO stock_movements (store_id, product_id, quantity, reason, ref_id, client_id, note, staff_name, unit_cost_cents)
+         VALUES ($1, $2, $3, 'receive', $4, $5, $6, $7, $8)`,
+        [storeId, l.product_id, q, orderId, `po-${orderId}-${l.id}`, `PO ${h.rows[0].number}`, staffName, c],
+      );
+      await client.query(`UPDATE products SET cost_cents = $3, updated_at = clock_timestamp() WHERE id = $1 AND store_id = $2 AND cost_cents <> $3`, [
+        l.product_id, storeId, c,
+      ]);
+    }
+  }
+  await client.query(`UPDATE purchase_orders SET status = 'received', received_at = now() WHERE id = $1`, [orderId]);
+  return true;
+}
+
+/** The order as an email to the supplier: a table and plain text. */
+export function orderEmail(storeName: string, h: { number: number; supplier: string; note: string | null },
+  lines: { name: string; barcode: string | null; quantity: number }[], replyHint?: string) {
+  const subject = `Order ${h.number} from ${storeName}`;
+  const rows = lines.map((l) => `<tr><td style="padding:6px 10px;border-bottom:1px solid #ddd">${esc(l.name)}</td>`
+    + `<td style="padding:6px 10px;border-bottom:1px solid #ddd">${esc(l.barcode ?? '')}</td>`
+    + `<td style="padding:6px 10px;border-bottom:1px solid #ddd;text-align:right"><b>${esc(l.quantity)}</b></td></tr>`).join('');
+  const html = `<p>Hello ${esc(h.supplier)},</p><p>Please supply the following for <b>${esc(storeName)}</b> (order ${esc(h.number)}):</p>
+    <table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px"><tr><th style="text-align:left;padding:6px 10px">Product</th>
+    <th style="text-align:left;padding:6px 10px">Barcode</th><th style="text-align:right;padding:6px 10px">Quantity</th></tr>${rows}</table>
+    ${h.note ? `<p>${esc(h.note)}</p>` : ''}<p>Thank you.${replyHint ? ` ${esc(replyHint)}` : ''}</p>`;
+  const text = [`Hello ${h.supplier},`, '', `Please supply the following for ${storeName} (order ${h.number}):`, '',
+    ...lines.map((l) => `${l.quantity} x ${l.name}${l.barcode ? ` (${l.barcode})` : ''}`), '', ...(h.note ? [h.note, ''] : []),
+    `Thank you.${replyHint ? ` ${replyHint}` : ''}`].join('\n');
+  return { subject, html, text };
+}
+
 export const orderRoutes =
-  (pool: pg.Pool): FastifyPluginAsync =>
+  (pool: pg.Pool, mail: { mailer?: Mailer } = {}): FastifyPluginAsync =>
   async (app) => {
     async function listPage(o: Owner, saved?: string, error?: string) {
       const [suppliers, orders] = await Promise.all([
@@ -133,11 +191,12 @@ export const orderRoutes =
 
     async function orderPage(o: Owner, id: string, saved?: string, error?: string) {
       const h = (
-        await pool.query<{ id: string; number: number; status: string; supplier: string; contact: string | null; phone: string | null; email: string | null; created: string; ordered: string | null; received: string | null; note: string | null }>(
+        await pool.query<{ id: string; number: number; status: string; supplier: string; contact: string | null; phone: string | null; email: string | null; created: string; ordered: string | null; received: string | null; note: string | null; emailed: string | null; emailed_to: string | null }>(
           `SELECT o.*, s.name AS supplier, s.contact, s.phone, s.email,
                   to_char(o.created_at AT TIME ZONE $3, 'DD Mon YYYY') AS created,
                   to_char(o.ordered_at AT TIME ZONE $3, 'DD Mon YYYY') AS ordered,
-                  to_char(o.received_at AT TIME ZONE $3, 'DD Mon YYYY HH24:MI') AS received
+                  to_char(o.received_at AT TIME ZONE $3, 'DD Mon YYYY HH24:MI') AS received,
+                  to_char(o.emailed_at AT TIME ZONE $3, 'DD Mon HH24:MI') AS emailed
              FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id WHERE o.id = $1 AND o.store_id = $2`,
           [id, o.storeId, o.tz],
         )
@@ -173,11 +232,15 @@ export const orderRoutes =
         `${notice(saved)}${notice(error, true)}
         <section class="card"><h2>Purchase order ${esc(h.number)} · ${esc(STATUS[h.status])} <a class="small" href="/owner/orders">All orders</a></h2>
           <p><b>${esc(h.supplier)}</b> <span class="mute">${esc([h.contact, h.phone, h.email].filter(Boolean).join(' · '))}</span><br>
-          <span class="mute">Created ${esc(h.created)}${h.ordered ? ` · ordered ${esc(h.ordered)}` : ''}${h.received ? ` · received ${esc(h.received)}` : ''}</span></p>
+          <span class="mute">Created ${esc(h.created)}${h.ordered ? ` · ordered ${esc(h.ordered)}` : ''}${h.emailed ? ` · emailed to ${esc(h.emailed_to)} ${esc(h.emailed)}` : ''}${h.received ? ` · received ${esc(h.received)}` : ''}</span></p>
+          ${receiving ? '<p class="mute">When the delivery arrives, receive it here or on a till: Stock, Receive order, then scan each item.</p>' : ''}
+          ${draft && !h.email ? '<p class="mute">Add the supplier\'s email to send orders straight from here.</p>' : ''}
           ${lines.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">Qty</th><th class="n">Cost ex GST</th><th class="n">Line</th><th class="n">${receiving ? 'Received qty and cost' : 'Received'}</th><th></th></tr>${lineRows}
             <tr><td><b>Total</b></td><td></td><td></td><td class="n"><b>${money(total)}</b></td><td></td><td></td></tr></table></div>` : '<p class="mute">No products on this order yet.</p>'}
           <div class="actions">
-            ${draft && lines.length ? act('ordered', 'Mark as ordered') : ''}
+            ${draft && lines.length && h.email ? act('email', `Email to ${esc(h.email)} and mark ordered`) : ''}
+            ${draft && lines.length ? act('ordered', h.email ? 'Mark as ordered (no email)' : 'Mark as ordered') : ''}
+            ${receiving && h.email ? act('email', 'Email it again', 'ghost') : ''}
             ${receiving ? `<form id="receive" class="inline" method="post" action="/owner/orders/${encodeURIComponent(id)}/receive"><button type="submit">Receive into stock</button></form>` : ''}
             ${draft || receiving ? act('cancel', 'Cancel order', 'danger') : ''}
           </div>
@@ -249,6 +312,41 @@ export const orderRoutes =
       return reply.redirect(`/owner/orders/${id}?saved=${encodeURIComponent('Marked as ordered. Receive it here when the delivery arrives.')}`, 303);
     });
 
+    /** Emails the order to the supplier and marks it ordered. */
+    app.post('/owner/orders/:id/email', async (req, reply) => {
+      const o = await guard(pool, req, reply, true);
+      if (!o) return;
+      const { id } = req.params as { id: string };
+      const h = (await pool.query<{ number: number; status: string; supplier: string; email: string | null; note: string | null }>(
+        `SELECT o.number, o.status, o.note, s.name AS supplier, s.email FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id
+          WHERE o.id = $1 AND o.store_id = $2`, [id, o.storeId])).rows[0];
+      const back = (msg: string, bad = false) => orderPage(o, id, bad ? undefined : msg, bad ? msg : undefined);
+      if (!h || !['draft', 'ordered'].includes(h.status)) return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
+      if (!h.email || !isEmail(h.email)) return back('The supplier has no valid email address. Add it under Suppliers.', true);
+      if (!mail.mailer) return back('Email is not set up on this server yet (RESEND_API_KEY and ALERT_FROM_EMAIL).', true);
+      const lines = (await pool.query<{ name: string; barcode: string | null; quantity: number }>(
+        `SELECT p.name, (SELECT min(code) FROM barcodes b WHERE b.product_id = p.id) AS barcode, l.quantity
+           FROM purchase_order_lines l JOIN products p ON p.id = l.product_id WHERE l.order_id = $1 ORDER BY p.name`, [id])).rows;
+      if (!lines.length) return back('Add products to the order first.', true);
+      const store = (await pool.query<{ phone: string | null }>(`SELECT phone FROM stores WHERE id = $1`, [o.storeId])).rows[0];
+      const e = orderEmail(o.storeName, h, lines, store?.phone ? `Questions: call ${store.phone}.` : undefined);
+      try {
+        await mail.mailer.send({ to: [h.email], ...e });
+      } catch (err) {
+        req.log.warn({ err, orderId: id }, 'order email failed');
+        return back(`The email did not send (${err instanceof Error ? err.message : 'error'}). Nothing changed; try again.`, true);
+      }
+      await pool.query(
+        `UPDATE purchase_orders SET emailed_at = now(), emailed_to = $3,
+            status = CASE WHEN status = 'draft' THEN 'ordered' ELSE status END,
+            ordered_at = COALESCE(ordered_at, now())
+          WHERE id = $1 AND store_id = $2`,
+        [id, o.storeId, h.email],
+      );
+      req.log.info({ storeId: o.storeId, by: o.userId, orderId: id }, 'purchase order emailed');
+      return reply.redirect(`/owner/orders/${id}?saved=${encodeURIComponent(`Emailed to ${h.email}. Receive it here or on a till when it arrives.`)}`, 303);
+    });
+
     app.post('/owner/orders/:id/cancel', async (req, reply) => {
       const o = await guard(pool, req, reply, true);
       if (!o) return;
@@ -263,43 +361,13 @@ export const orderRoutes =
       if (!o) return;
       const { id } = req.params as { id: string };
       const f = (req.body ?? {}) as Form;
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        const h = await client.query<{ number: number }>(
-          `SELECT number FROM purchase_orders WHERE id = $1 AND store_id = $2 AND status = 'ordered' FOR UPDATE`,
-          [id, o.storeId],
-        );
-        if (!h.rows[0]) {
-          await client.query('ROLLBACK');
-          return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
-        }
-        const lines = (await client.query<{ id: string; product_id: string; quantity: number; unit_cost_cents: string }>(
-          `SELECT id, product_id, quantity, unit_cost_cents FROM purchase_order_lines WHERE order_id = $1`, [id],
-        )).rows;
-        for (const l of lines) {
-          const q = z.coerce.number().int().min(0).max(100_000).catch(l.quantity).parse(f[`q_${l.id}`]);
-          const c = parseMoney(f[`c_${l.id}`]) ?? Number(l.unit_cost_cents);
-          await client.query(`UPDATE purchase_order_lines SET received_qty = $2, unit_cost_cents = $3 WHERE id = $1`, [l.id, q, c]);
-          if (q > 0) {
-            await client.query(
-              `INSERT INTO stock_movements (store_id, product_id, quantity, reason, ref_id, client_id, note, staff_name, unit_cost_cents)
-               VALUES ($1, $2, $3, 'receive', $4, $5, $6, $7, $8)`,
-              [o.storeId, l.product_id, q, id, `po-${id}-${l.id}`, `PO ${h.rows[0].number}`, o.name, c],
-            );
-            await client.query(`UPDATE products SET cost_cents = $3, updated_at = clock_timestamp() WHERE id = $1 AND store_id = $2 AND cost_cents <> $3`, [
-              l.product_id, o.storeId, c,
-            ]);
-          }
-        }
-        await client.query(`UPDATE purchase_orders SET status = 'received', received_at = now() WHERE id = $1`, [id]);
-        await client.query('COMMIT');
-      } catch (e) {
-        await client.query('ROLLBACK').catch(() => {});
-        throw e;
-      } finally {
-        client.release();
-      }
+      const done = await inTransaction(pool, (client) =>
+        receiveOrder(client, o.storeId, id, (l) => ({
+          qty: z.coerce.number().int().min(0).max(100_000).catch(l.quantity).parse(f[`q_${l.id}`]),
+          cost: parseMoney(f[`c_${l.id}`]) ?? l.unit_cost_cents,
+        }), o.name),
+      );
+      if (!done) return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
       req.log.info({ storeId: o.storeId, by: o.userId, orderId: id }, 'purchase order received');
       return reply.redirect(`/owner/orders/${id}?saved=${encodeURIComponent('Received. Stock and costs are updated; tills get them at their next sync.')}`, 303);
     });

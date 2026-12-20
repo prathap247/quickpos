@@ -17,6 +17,7 @@ class Product {
     this.soldByWeight = false,
     this.packOfId,
     this.packUnits,
+    this.openPrice = false,
   });
 
   final String id;
@@ -44,6 +45,10 @@ class Product {
   final String? packOfId;
   final int? packUnits;
 
+  /// A department key ("Fruit & veg", "Deli", "Bag"): the cashier types
+  /// the price at the till. No stock is kept for it.
+  final bool openPrice;
+
   bool get isPack => packOfId != null && (packUnits ?? 0) >= 2;
 
   /// The product whose stock this one moves, and how many per item sold.
@@ -66,6 +71,7 @@ class Product {
         'soldByWeight': soldByWeight,
         'packOf': isPack ? packOfId : null,
         'packUnits': isPack ? packUnits : null,
+        'openPrice': openPrice,
       };
 
   /// A product from GET /v1/products.
@@ -84,6 +90,7 @@ class Product {
         soldByWeight: j['soldByWeight'] as bool? ?? false,
         packOfId: j['packOf'] as String?,
         packUnits: j['packUnits'] as int?,
+        openPrice: j['openPrice'] as bool? ?? false,
       );
 
   Product copyWith({
@@ -97,6 +104,7 @@ class Product {
     bool? ageRestricted,
     bool? soldByWeight,
     (String?, int?)? pack,
+    bool? openPrice,
   }) =>
       Product(
         id: id,
@@ -113,5 +121,6 @@ class Product {
         soldByWeight: soldByWeight ?? this.soldByWeight,
         packOfId: pack == null ? packOfId : pack.$1,
         packUnits: pack == null ? packUnits : pack.$2,
+        openPrice: openPrice ?? this.openPrice,
       );
 }

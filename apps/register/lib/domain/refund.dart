@@ -14,7 +14,8 @@ class ReturnRequest {
   final Map<String, int> _returned;
   final Map<String, int> _qty = {};
 
-  int returnable(SaleLineRecord l) => l.quantity - (_returned[l.id] ?? 0);
+  /// Gift cards can't be returned here: their money is on the card.
+  int returnable(SaleLineRecord l) => l.giftCardCode != null ? 0 : l.quantity - (_returned[l.id] ?? 0);
   int quantityOf(SaleLineRecord l) => _qty[l.id] ?? 0;
 
   bool get anyReturnable => original.lines.any((l) => returnable(l) > 0);

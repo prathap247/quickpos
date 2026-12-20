@@ -5,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import '../core/money.dart';
 import '../data/member_repository.dart';
 import '../data/parked_sale_repository.dart';
+import '../domain/gift_card.dart';
 import '../domain/member.dart';
 import '../domain/product.dart';
+import '../domain/sale.dart' show AgeCheck;
 import '../domain/scale_barcode.dart';
 import '../hardware/hardware.dart';
 
@@ -489,10 +491,10 @@ DateTime adultBornBy(DateTime today) {
 }
 
 /// Asks the cashier to check ID. True: customer is 18+. False: refused.
-Future<bool> confirmAge(BuildContext context, {required String item, required DateTime today}) async {
+Future<AgeCheck?> confirmAge(BuildContext context, {required String item, required DateTime today}) async {
   final by = adultBornBy(today);
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  final r = await showDialog<bool>(
+  return showDialog<AgeCheck>(
     context: context,
     barrierDismissible: false,
     builder: (ctx) => AlertDialog(
@@ -505,15 +507,135 @@ Future<bool> confirmAge(BuildContext context, {required String item, required Da
         Text('${by.day} ${months[by.month - 1]} ${by.year}',
             key: const Key('age-born-by'), style: Theme.of(ctx).textTheme.headlineSmall),
         const SizedBox(height: 8),
-        const Text('Ask anyone who looks under 25 for photo ID.'),
+        const Text('Ask anyone who looks under 25 for photo ID. Digital licences count. '
+            'Your answer is kept with the bill, and a refusal is logged.'),
       ]),
       actions: [
-        TextButton(key: const Key('age-refuse'), onPressed: () => Navigator.pop(ctx, false), child: const Text('Refuse, remove item')),
-        FilledButton(key: const Key('age-ok'), onPressed: () => Navigator.pop(ctx, true), child: const Text('ID checked, 18+')),
+        TextButton(key: const Key('age-refuse'), onPressed: () => Navigator.pop(ctx), child: const Text('Refuse, remove item')),
+        OutlinedButton(
+            key: const Key('age-over25'),
+            onPressed: () => Navigator.pop(ctx, AgeCheck.over25),
+            child: const Text('Clearly over 25')),
+        FilledButton(
+            key: const Key('age-ok'), onPressed: () => Navigator.pop(ctx, AgeCheck.id), child: const Text('ID checked, 18+')),
       ],
     ),
   );
-  return r ?? false;
+}
+
+/// A department key: the cashier types the price. Null when cancelled.
+Future<int?> askOpenPrice(BuildContext context, Product p) async {
+  final c = TextEditingController();
+  final cents = await showDialog<int>(
+    context: context,
+    builder: (ctx) {
+      void done() {
+        final v = parseDollars(c.text);
+        if (v != null && v > 0) Navigator.pop(ctx, v);
+      }
+
+      return AlertDialog(
+        title: Text(p.name),
+        content: TextField(
+          key: const Key('open-price'),
+          controller: c,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(labelText: 'Price', prefixText: '\$ ', helperText: p.gstFree ? 'GST-free' : 'Includes GST'),
+          onSubmitted: (_) => done(),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(key: const Key('open-price-ok'), onPressed: done, child: const Text('Add')),
+        ],
+      );
+    },
+  );
+  c.dispose();
+  return cents;
+}
+
+/// Selling a gift card: its code (scan the card, or make a new one) and
+/// the amount to put on it. Null when cancelled.
+Future<({String code, int amountCents})?> askGiftCardSale(BuildContext context) =>
+    showDialog<({String code, int amountCents})>(context: context, builder: (_) => const _GiftCardSaleDialog());
+
+class _GiftCardSaleDialog extends StatefulWidget {
+  const _GiftCardSaleDialog();
+  @override
+  State<_GiftCardSaleDialog> createState() => _GiftCardSaleDialogState();
+}
+
+class _GiftCardSaleDialogState extends State<_GiftCardSaleDialog> {
+  final _code = TextEditingController();
+  final _amount = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _code.dispose();
+    _amount.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final code = cleanGiftCardCode(_code.text);
+    final cents = parseDollars(_amount.text);
+    if (code == null) return setState(() => _error = 'Scan the card, type its code, or tap New code.');
+    if (cents == null || cents < 500 || cents > 100000) {
+      return setState(() => _error = 'Amount from \$5 to \$1,000.');
+    }
+    Navigator.pop(context, (code: code, amountCents: cents));
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Sell gift card'),
+        content: SizedBox(
+          width: 380,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            TextField(
+              key: const Key('giftcard-sell-code'),
+              controller: _code,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: 'Card code',
+                helperText: 'Scan a printed card, or make a code and write it on the card',
+                suffixIcon: TextButton(
+                  key: const Key('giftcard-new-code'),
+                  onPressed: () => setState(() => _code.text = newGiftCardCode()),
+                  child: const Text('New code'),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, children: [
+              for (final d in const [25, 50, 100])
+                ActionChip(
+                    key: Key('giftcard-amount-$d'),
+                    label: Text('\$$d'),
+                    onPressed: () => setState(() => _amount.text = '$d.00')),
+            ]),
+            TextField(
+              key: const Key('giftcard-sell-amount'),
+              controller: _amount,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Amount', prefixText: '\$ '),
+              onSubmitted: (_) => _done(),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(_error!, key: const Key('giftcard-sell-error'), style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ],
+            const SizedBox(height: 8),
+            const Text('The money goes on the card once the bill is paid. A card that already has money is topped up.'),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(key: const Key('giftcard-sell-ok'), onPressed: _done, child: const Text('Add to bill')),
+        ],
+      );
 }
 
 /// A receipt on screen: the logo, then the text as the printer lays it out.

@@ -8,6 +8,7 @@ import '../domain/scale_barcode.dart';
 import '../domain/store.dart';
 import '../hardware/hardware.dart';
 import '../services.dart';
+import '../hardware/display_server_stub.dart' if (dart.library.io) '../hardware/display_server_io.dart' as display;
 import 'import_screen.dart' show PickFile;
 
 Future<({String name, Uint8List bytes})?> pickLogo() async {
@@ -61,6 +62,15 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
   bool _drawerOnPay = false;
   bool _printAll = false;
   late CardMachineMode? _card = switch (s.hardware.terminal) { SwitchableTerminal t => t.mode, _ => null };
+  int _cashOutMax = defaultCashOutMax;
+  bool _display = false;
+  final _lkUser = TextEditingController();
+  final _lkPass = TextEditingController();
+  final _lkCode = TextEditingController();
+  bool _lkSandbox = false;
+  String? _lkMessage;
+
+  LinklyCloudTerminal? get _linkly => switch (s.hardware.terminal) { SwitchableTerminal t => t.linkly, _ => null };
 
   @override
   void initState() {
@@ -77,11 +87,40 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     s.settings.get(printReceiptsSetting).then((v) {
       if (mounted) setState(() => _printAll = v == 'always');
     });
+    s.settings.get(cashOutMaxSetting).then((v) {
+      if (mounted) setState(() => _cashOutMax = int.tryParse(v ?? '') ?? defaultCashOutMax);
+    });
+    s.settings.get(customerDisplaySetting).then((v) {
+      if (mounted) setState(() => _display = v == 'on');
+    });
+  }
+
+  /// Pairs with the Linkly PIN pad and keeps the secret on this till.
+  Future<void> _pairLinkly() async {
+    final term = _linkly;
+    if (term == null) return;
+    setState(() {
+      _busy = true;
+      _lkMessage = null;
+    });
+    try {
+      final paired = await LinklyCloudTerminal.pair(
+          username: _lkUser.text.trim(), password: _lkPass.text, pairCode: _lkCode.text.trim(), sandbox: _lkSandbox);
+      await s.settings.set(linklySetting, paired.toJson());
+      term.settings = paired;
+      _lkPass.clear();
+      _lkMessage = 'Paired. The till now sends card amounts to the PIN pad.';
+    } on LinklyException catch (e) {
+      _lkMessage = e.message;
+    } catch (e) {
+      _lkMessage = 'Pairing failed ($e).';
+    }
+    if (mounted) setState(() => _busy = false);
   }
 
   @override
   void dispose() {
-    for (final c in [_name, _abn, _address, _phone, _footer, _host, _port]) {
+    for (final c in [_name, _abn, _address, _phone, _footer, _host, _port, _lkUser, _lkPass, _lkCode]) {
       c.dispose();
     }
     super.dispose();
@@ -128,6 +167,9 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
       await s.settings.set('scale_label', _scale.name);
       await s.settings.set(drawerOnPaySetting, _drawerOnPay ? 'pay' : 'complete');
       await s.settings.set(printReceiptsSetting, _printAll ? 'always' : 'ask');
+      await s.settings.set(cashOutMaxSetting, '$_cashOutMax');
+      await s.settings.set(customerDisplaySetting, _display ? 'on' : 'off');
+      await setCustomerDisplay(s, on: _display);
       final term = s.hardware.terminal;
       if (term is SwitchableTerminal && _card != null) await s.settings.set('card_machine', _card!.name);
       final np = s.networkPrinter;
@@ -296,9 +338,87 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
                 ]),
               ),
               Text('Standalone works with any card machine: the cashier keys the amount on it and taps Approved. '
-                  'Connected machines (Linkly, Tyro, Square) will be added here.',
+                  'Linkly connects the PIN pads of CBA, NAB, Westpac, ANZ and other banks: the till sends the amount, '
+                  'so nothing is keyed twice.',
+                  style: t.bodySmall),
+              if (_card == CardMachineMode.linkly) ...[
+                const SizedBox(height: 12),
+                if (_linkly == null)
+                  const Text('Linkly works in the installed app, not in the browser preview.')
+                else ...[
+                  Text(
+                      _linkly!.settings.paired
+                          ? 'Paired with a Linkly PIN pad${_linkly!.settings.sandbox ? ' (test system)' : ''}.'
+                          : 'Not paired yet: card payments work as standalone until you pair.',
+                      key: const Key('linkly-status'),
+                      style: t.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 8),
+                  Text('On the PIN pad open the Linkly Cloud pairing menu to see the pair code. '
+                      'The username and password come from your bank or Linkly.',
+                      style: t.bodySmall),
+                  const SizedBox(height: 8),
+                  field('linkly-user', _lkUser, 'Linkly Cloud username'),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: TextField(
+                      key: const Key('linkly-pass'),
+                      controller: _lkPass,
+                      obscureText: true,
+                      decoration: const InputDecoration(labelText: 'Password'),
+                    ),
+                  ),
+                  field('linkly-code', _lkCode, 'Pair code shown on the PIN pad'),
+                  SwitchListTile(
+                    key: const Key('linkly-sandbox'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Linkly test system (sandbox)'),
+                    value: _lkSandbox,
+                    onChanged: (v) => setState(() => _lkSandbox = v),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.tonalIcon(
+                        key: const Key('linkly-pair'),
+                        onPressed: _busy ? null : _pairLinkly,
+                        icon: const Icon(Icons.link),
+                        label: Text(_linkly!.settings.paired ? 'Pair again' : 'Pair PIN pad')),
+                  ),
+                  if (_lkMessage != null)
+                    Padding(
+                        padding: const EdgeInsets.only(top: 8), child: Text(_lkMessage!, key: const Key('linkly-message'))),
+                ],
+              ],
+              const SizedBox(height: 16),
+              Text('EFTPOS cash out', style: t.titleSmall),
+              const SizedBox(height: 8),
+              SegmentedButton<int>(
+                key: const Key('cashout-max'),
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('Off')),
+                  ButtonSegment(value: 10000, label: Text('Up to \$100')),
+                  ButtonSegment(value: 20000, label: Text('\$200')),
+                  ButtonSegment(value: 50000, label: Text('\$500')),
+                ],
+                selected: {_cashOutMax},
+                onSelectionChanged: (v) => setState(() => _cashOutMax = v.first),
+              ),
+              const SizedBox(height: 4),
+              Text('The customer adds cash to a card payment; it comes out of the drawer and the end-of-shift count allows for it.',
                   style: t.bodySmall),
             ],
+            const Divider(height: 40),
+            Text('Customer display', style: t.titleMedium),
+            SwitchListTile(
+              key: const Key('customer-display'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Show the bill on a screen facing the customer'),
+              subtitle: Text(s.hardware.display.address != null && _display
+                  ? 'On a tablet or second screen on the shop Wi-Fi, open ${s.hardware.display.address}'
+                  : 'Any tablet or spare screen with a web browser, on the same Wi-Fi as this till. '
+                      'Shows items, the total, change and a QR code for the receipt.'),
+              value: _display,
+              onChanged: (v) => setState(() => _display = v),
+            ),
             const Divider(height: 40),
             Text('Receipt printer', style: t.titleMedium),
             const SizedBox(height: 4),
@@ -350,5 +470,17 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
         ),
       ),
     );
+  }
+}
+
+/// Turns the customer display on or off for this till.
+Future<void> setCustomerDisplay(RegisterServices s, {required bool on}) async {
+  final current = s.hardware.display;
+  if (on && current is NoCustomerDisplay) {
+    final d = await display.startLocalDisplay();
+    if (d != null) s.hardware.display = d;
+  } else if (!on && current is! NoCustomerDisplay) {
+    await display.stopLocalDisplay(current);
+    s.hardware.display = const NoCustomerDisplay();
   }
 }

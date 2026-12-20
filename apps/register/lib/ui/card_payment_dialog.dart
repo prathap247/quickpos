@@ -22,9 +22,13 @@ class CardPaymentDialog extends StatefulWidget {
     required this.newReference,
     this.moto = false,
     this.refund = false,
+    this.cashOutCents = 0,
   });
   final PaymentTerminal terminal;
   final int amountCents;
+
+  /// EFTPOS cash out charged on top of [amountCents].
+  final int cashOutCents;
   final String Function() newReference;
   final bool moto;
 
@@ -59,7 +63,8 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
   }
 
   Future<void> _send() async {
-    if (_actual(widget.terminal) is StandaloneTerminal) {
+    final actual = _actual(widget.terminal);
+    if (actual is StandaloneTerminal || (widget.moto && actual is LinklyCloudTerminal && actual.keysPhoneOrdersByHand)) {
       setState(() => _state = _State.standalone);
       return;
     }
@@ -71,7 +76,10 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
       r = widget.refund
           ? await widget.terminal.refund(amountCents: widget.amountCents, reference: widget.newReference())
           : await widget.terminal.purchase(
-              amountCents: widget.amountCents, reference: widget.newReference(), moto: widget.moto);
+              amountCents: widget.amountCents,
+              reference: widget.newReference(),
+              moto: widget.moto,
+              cashOutCents: widget.cashOutCents);
       outcome = r.outcome;
     } catch (_) {
       // A driver fault is treated like a lost connection: the cashier checks
@@ -97,7 +105,7 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final amount = formatCents(widget.amountCents);
+    final amount = formatCents(widget.amountCents + widget.cashOutCents);
     return PopScope(
       canPop: false,
       child: AlertDialog(
@@ -204,8 +212,12 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
       Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Text(widget.refund ? 'Key this refund on the card machine:' : 'Key this amount on the card machine:'),
         const SizedBox(height: 8),
-        Text(formatCents(widget.amountCents),
+        Text(formatCents(widget.amountCents + widget.cashOutCents),
             key: const Key('standalone-amount'), textAlign: TextAlign.center, style: t.displaySmall),
+        if (widget.cashOutCents > 0)
+          Text('Purchase ${formatCents(widget.amountCents)} + cash out ${formatCents(widget.cashOutCents)}. '
+              'Use the machine\'s cash out option, or key the full amount.',
+              key: const Key('standalone-cashout'), textAlign: TextAlign.center),
         const SizedBox(height: 8),
         Text(widget.moto
             ? 'Phone order: key the card details on the machine.'
@@ -219,7 +231,8 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
       ]);
 
   Widget _lost(TextTheme t) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('Look at the card machine screen or its printed slip for ${formatCents(widget.amountCents)}.'),
+        Text('Look at the card machine screen or its printed slip for '
+            '${formatCents(widget.amountCents + widget.cashOutCents)}.'),
         const SizedBox(height: 8),
         const Text('Only press "It says APPROVED" if you can see it was approved. '
             'If you are not sure, choose Not approved and take payment again.'),

@@ -7,7 +7,9 @@ import '../domain/stock.dart';
 import '../data/stock_repository.dart';
 import '../services.dart';
 import 'manager_approval.dart';
+import 'camera_scan.dart';
 import 'problems.dart';
+import 'receive_order_screen.dart';
 import 'shift_gate.dart';
 import 'theme.dart';
 
@@ -187,7 +189,19 @@ class _StockScreenState extends State<StockScreen> {
     final list = _productList();
     final history = _history();
     return Scaffold(
-      appBar: AppBar(title: const Text('Stock')),
+      appBar: AppBar(title: const Text('Stock'), actions: [
+        if (s.sync != null)
+          TextButton.icon(
+            key: const Key('stock-orders'),
+            icon: const Icon(Icons.local_shipping_outlined),
+            label: const Text('Supplier orders'),
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => ReceiveOrderScreen(services: s, staffName: widget.session?.staff.name)));
+              await _refresh();
+            },
+          ),
+      ]),
       body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
@@ -210,6 +224,17 @@ class _StockScreenState extends State<StockScreen> {
             autofocus: true,
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.qr_code_scanner),
+              suffixIcon: cameraScanAvailable
+                  ? IconButton(
+                      key: const Key('stock-camera'),
+                      tooltip: 'Scan with the camera',
+                      icon: const Icon(Icons.photo_camera_outlined),
+                      onPressed: () async {
+                        final code = await scanWithCamera(context);
+                        if (code != null && mounted) await _submit(code);
+                      },
+                    )
+                  : null,
               hintText: switch (_mode) {
                 StockMode.receive => 'Scan or search the product delivered',
                 StockMode.adjust => 'Scan or search the product to adjust',

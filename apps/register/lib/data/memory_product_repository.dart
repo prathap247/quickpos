@@ -1,3 +1,4 @@
+import '../domain/fuzzy.dart';
 import '../domain/product.dart';
 import 'product_repository.dart';
 
@@ -36,12 +37,14 @@ class MemoryProductRepository implements ProductRepository {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return _sorted.take(limit).toList();
     final words = q.split(RegExp(r'\s+'));
-    return _sorted
+    final exact = _sorted
         .where((p) =>
             words.every((w) => p.name.toLowerCase().contains(w)) ||
             p.barcodes.any((b) => b.startsWith(q)))
         .take(limit)
         .toList();
+    if (exact.isNotEmpty || !RegExp('[a-z]').hasMatch(q)) return exact;
+    return [for (final id in fuzzyMatch(q, {for (final p in _sorted) p.id: p.name}, limit: limit)) _items[id]!];
   }
 
   @override

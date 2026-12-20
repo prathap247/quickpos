@@ -2,6 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'linkly_terminal.dart';
+
+export 'linkly_terminal.dart' show LinklyCloudTerminal, LinklySettings, LinklyException;
+
 enum TerminalOutcome { approved, declined, cancelled, connectionLost }
 
 class TerminalResult {
@@ -22,7 +26,10 @@ abstract class PaymentTerminal {
 
   /// Purchase. [reference] is unique per attempt so the terminal provider
   /// can tell attempts apart. [moto] keys a phone order on the pin pad.
-  Future<TerminalResult> purchase({required int amountCents, required String reference, bool moto = false});
+  /// [cashOutCents] is cash the customer takes from the drawer, charged
+  /// to the card on top of [amountCents].
+  Future<TerminalResult> purchase(
+      {required int amountCents, required String reference, bool moto = false, int cashOutCents = 0});
 
   /// Refund to the customer's card. Same rules: one answer, no auto retry.
   Future<TerminalResult> refund({required int amountCents, required String reference});
@@ -56,9 +63,10 @@ class SimulatedTerminal implements PaymentTerminal {
       purchase(amountCents: amountCents, reference: reference);
 
   @override
-  Future<TerminalResult> purchase({required int amountCents, required String reference, bool moto = false}) async {
+  Future<TerminalResult> purchase(
+      {required int amountCents, required String reference, bool moto = false, int cashOutCents = 0}) async {
     final c = _pending = Completer<TerminalOutcome>();
-    waiting.value = amountCents;
+    waiting.value = amountCents + cashOutCents;
     if (auto != null) Timer(delay, () => answer(auto!));
     final outcome = await c.future;
     waiting.value = null;
@@ -83,7 +91,8 @@ class StandaloneTerminal implements PaymentTerminal {
 
   // The card screen asks the cashier instead of calling these.
   @override
-  Future<TerminalResult> purchase({required int amountCents, required String reference, bool moto = false}) async =>
+  Future<TerminalResult> purchase(
+          {required int amountCents, required String reference, bool moto = false, int cashOutCents = 0}) async =>
       const TerminalResult(TerminalOutcome.connectionLost);
 
   @override
@@ -94,6 +103,7 @@ class StandaloneTerminal implements PaymentTerminal {
 /// How this till takes cards, chosen on the Store and printer screen.
 enum CardMachineMode {
   standalone('Standalone: any card machine'),
+  linkly('Connected through Linkly: the till sends the amount'),
   practice('Practice: simulated machine for training');
 
   const CardMachineMode(this.label);
@@ -102,23 +112,30 @@ enum CardMachineMode {
 
 /// The till's card machine, switchable at run time from settings.
 class SwitchableTerminal implements PaymentTerminal {
-  SwitchableTerminal(this.mode, {SimulatedTerminal? practice}) : practice = practice ?? SimulatedTerminal();
+  SwitchableTerminal(this.mode, {SimulatedTerminal? practice, this.linkly})
+      : practice = practice ?? SimulatedTerminal();
   CardMachineMode mode;
   final SimulatedTerminal practice;
+
+  /// The Linkly PIN pad; null where it cannot run (browser preview).
+  /// Until it is paired the till works as standalone.
+  final LinklyCloudTerminal? linkly;
   static const _standalone = StandaloneTerminal();
 
   /// The machine in use now.
   PaymentTerminal get current => switch (mode) {
         CardMachineMode.standalone => _standalone,
         CardMachineMode.practice => practice,
+        CardMachineMode.linkly => linkly != null && linkly!.settings.paired ? linkly! : _standalone,
       };
 
   @override
   String get name => current.name;
 
   @override
-  Future<TerminalResult> purchase({required int amountCents, required String reference, bool moto = false}) =>
-      current.purchase(amountCents: amountCents, reference: reference, moto: moto);
+  Future<TerminalResult> purchase(
+          {required int amountCents, required String reference, bool moto = false, int cashOutCents = 0}) =>
+      current.purchase(amountCents: amountCents, reference: reference, moto: moto, cashOutCents: cashOutCents);
 
   @override
   Future<TerminalResult> refund({required int amountCents, required String reference}) =>

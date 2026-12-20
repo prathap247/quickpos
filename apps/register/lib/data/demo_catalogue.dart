@@ -17,4 +17,6 @@ const demoCatalogue = <Product>[
   Product(id: 'p-beer-6pk', name: 'Lager 6 x 375ml', barcodes: ['9300830006375'], priceCents: 2499, costCents: 1700, category: 'Liquor', ageRestricted: true),
   Product(id: 'p-wine-red', name: 'Shiraz 750ml', barcodes: ['9300727750001'], priceCents: 1800, costCents: 1050, category: 'Liquor', ageRestricted: true),
   Product(id: 'p-ice-5kg', name: 'Party Ice 5kg', barcodes: ['9300000500005'], priceCents: 600, costCents: 250, category: 'Frozen'),
+  // A department key: the cashier types the price.
+  Product(id: 'p-dept-produce', name: 'Fruit & veg', priceCents: 0, costCents: 0, gstFree: true, category: 'Fruit & veg', openPrice: true),
 ];

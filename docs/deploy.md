@@ -61,6 +61,23 @@ The owner page can email a daily list of what is out or running low. The server 
 
 The server checks every 5 minutes and sends each shop's email once a day after its chosen hour. With the variables missing, the page says email is not set up and nothing is sent.
 
+The same Resend setup also emails purchase orders to suppliers (**Orders → Email to supplier**).
+
+## Owner "Ask" box
+
+The owner site's **Ask** page answers questions such as "best sellers this month" or "what is running low" from the shop's own sales and stock, using Claude (model `claude-opus-5-5`). It can only read figures through four fixed, store-only lookups; it cannot change anything.
+
+1. Sign in at console.anthropic.com, add billing, and create an API key.
+2. Add `ANTHROPIC_API_KEY` to the API service in Railway (or Azure later). Paste it only there.
+3. Redeploy. Without the variable the page says Ask is not switched on.
+
+Each question costs a few cents. If Claude declines a question for safety reasons, the server retries on a fallback model automatically (`fallbacks: "default"`).
+
+## Card machine (Linkly) and customer display
+
+- **Linkly**: on each till, ⋮ → Store and printer → Card machine → Linkly. Enter the Linkly Cloud username and password from the shop's bank or Linkly, and the pair code the PIN pad shows in its pairing menu. Only the pairing secret is kept on the till. Until it is paired, the till works as a standalone machine. Before selling QuickPOS with Linkly you need Linkly's POS accreditation and a real test on a PIN pad; tick **Linkly test system** while testing.
+- **Customer display**: turn on **Customer display** on the till, then open `http://<till address>:8765` on a tablet on the same Wi-Fi (the address shows on the settings screen). Needs the Windows, Mac or Android app, not the web preview.
+
 ## Backups
 
 Two layers, so one mistake never loses a shop's sales:

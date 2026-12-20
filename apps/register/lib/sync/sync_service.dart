@@ -7,8 +7,11 @@ import 'package:flutter/foundation.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../data/member_repository.dart';
+import '../domain/gift_card.dart';
 import '../data/product_repository.dart';
+import '../data/settings_repository.dart';
 import '../data/stock_repository.dart';
+import '../domain/store.dart';
 import 'api_client.dart';
 
 class SyncConfig {
@@ -81,6 +84,9 @@ class SyncService {
   final bool seedCatalogue;
 
   final status = ValueNotifier(const SyncStatus());
+
+  /// Called when the owner site changes the store details for every till.
+  void Function(StoreInfo store)? onStoreDetails;
   Future<SyncStatus>? _running;
   Timer? _timer;
   DateTime _nextRun = DateTime.fromMillisecondsSinceEpoch(0);
@@ -198,6 +204,28 @@ class SyncService {
     }
   }
 
+  /// A gift card's balance on the server. Null when this till is not
+  /// connected; throws [ApiException] when the server can't be reached.
+  Future<GiftCardBalance?> giftCardBalance(String code) async {
+    final c = await config();
+    if (c == null) return null;
+    final client = _clientFor(c.url, c.deviceKey);
+    try {
+      return await client.giftCard(code);
+    } finally {
+      client.close();
+    }
+  }
+
+  /// The customer's receipt link for a bill, or null when not connected.
+  Future<String?> receiptUrl(String saleId, String? key) async {
+    if (key == null) return null;
+    final c = await config();
+    if (c == null) return null;
+    final base = c.url.endsWith('/') ? c.url.substring(0, c.url.length - 1) : c.url;
+    return '$base/r/$saleId.$key';
+  }
+
   /// After a failed round wait 30 s, 1, 2, 4, 8 min, then every 10 min,
   /// until a round succeeds or a new bill nudges it.
   void _backOff(String message) {
@@ -246,6 +274,7 @@ class SyncService {
         final stock = await client.stockLevels();
         await SqliteStockRepository.applyLevels(db, stock.levels);
         if (stock.lowStockDefault != null) await _set('low_stock_default', '${stock.lowStockDefault}');
+        await _pullTillSettings(client);
         _lastStock = _clock();
       }
       final now = _clock();
@@ -363,6 +392,78 @@ class SyncService {
       }
       if (items.length < pullLimit) return;
     }
+  }
+
+  /// Applies the owner site's settings for every till, once per change.
+  /// Keys the owner never set keep this till's own value.
+  Future<void> _pullTillSettings(ApiClient client) async {
+    final Map<String, dynamic>? settings;
+    final String? at;
+    try {
+      (settings, at) = await client.tillSettings();
+    } on ApiException catch (e) {
+      if (e.status == 404) return; // a server from before till settings
+      rethrow;
+    }
+    if (settings == null || at == null || at == await _setting('till_settings_at')) return;
+    await applyTillSettings(settings);
+    await _set('till_settings_at', at);
+  }
+
+  @visibleForTesting
+  Future<void> applyTillSettings(Map<String, dynamic> s) async {
+    String? text(String k) => s[k] is String ? (s[k] as String).trim() : null;
+    if (text('name')?.isNotEmpty == true) {
+      StoreInfo? current;
+      final saved = await _setting('store_info');
+      try {
+        current = saved == null ? null : StoreInfo.fromJson(saved);
+      } catch (_) {
+        current = null;
+      }
+      final base = current ?? demoStore;
+      final store = base.copyWith(
+        name: text('name'),
+        abn: text('abn') ?? base.abn,
+        address: s.containsKey('address') ? () => text('address')?.isEmpty == true ? null : text('address') : null,
+        phone: s.containsKey('phone') ? () => text('phone')?.isEmpty == true ? null : text('phone') : null,
+        footer: text('footer') ?? base.footer,
+      );
+      await _set('store_info', store.toJson());
+      onStoreDetails?.call(store);
+    }
+    if (text('printReceipts') != null) await _set(printReceiptsSetting, text('printReceipts'));
+    if (text('drawerOpenOn') != null) await _set(drawerOnPaySetting, text('drawerOpenOn'));
+    if (text('scaleLabel') != null) await _set('scale_label', text('scaleLabel'));
+    if (s['autoLockMinutes'] is num) await _set('auto_lock_minutes', '${(s['autoLockMinutes'] as num).toInt()}');
+    if (s['cashOutMaxCents'] is num) await _set(cashOutMaxSetting, '${(s['cashOutMaxCents'] as num).toInt()}');
+  }
+
+  /// Purchase orders waiting for delivery. Null when this till is not
+  /// connected; throws [ApiException] when the server can't be reached.
+  Future<List<OpenOrder>?> openOrders() async {
+    final c = await config();
+    if (c == null) return null;
+    final client = _clientFor(c.url, c.deviceKey);
+    try {
+      return await client.openOrders();
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Books a delivery in on the server, then refreshes stock levels.
+  Future<void> receiveOrder(String orderId, Map<String, int> received, {String? staffName}) async {
+    final c = await config();
+    if (c == null) throw ApiException('This till is not connected.');
+    final client = _clientFor(c.url, c.deviceKey);
+    try {
+      await client.receiveOrder(orderId, received, staffName: staffName);
+    } finally {
+      client.close();
+    }
+    _lastStock = null;
+    nudge();
   }
 
   /// Puts refused rows back in the queue, after the data was fixed.

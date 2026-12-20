@@ -78,9 +78,18 @@ class ReceiptBuilder {
     lr(sale.isRefund ? 'REFUND TOTAL' : 'TOTAL', formatCents(sale.totalCents));
     if (sale.roundingCents != 0) lr('Cash rounding', formatCents(sale.roundingCents));
     for (final p in sale.payments) {
-      final label = p.tender == Tender.card && p.cardLabel != null ? p.cardLabel! : p.tender.label;
-      lr(label, formatCents(p.tenderedCents ?? p.amountCents));
+      if (p.cashOut) {
+        lr('Cash out', formatCents(-p.amountCents));
+        continue;
+      }
+      lr(p.label, formatCents(p.tenderedCents ?? p.amountCents));
       final ref = switch (p.tender) {
+        // Store credit given on a refund prints its whole code: it is the customer's proof.
+        Tender.giftcard => p.reference == null
+            ? null
+            : sale.isRefund
+                ? 'Store credit code ${p.reference}'
+                : 'Card ${maskCode(p.reference!)}',
         Tender.card => p.reference == null ? null : 'Auth ${p.reference}',
         Tender.transfer => p.reference == null ? null : 'Ref ${p.reference}',
         Tender.ubereats || Tender.doordash => p.reference == null ? null : 'Order ${p.reference}',
@@ -114,3 +123,6 @@ class ReceiptBuilder {
     return '${two(l.day)}/${two(l.month)}/${l.year} ${two(l.hour)}:${two(l.minute)}';
   }
 }
+
+/// A gift card code with all but its last 4 characters hidden.
+String maskCode(String code) => code.length <= 4 ? code : '****${code.substring(code.length - 4)}';

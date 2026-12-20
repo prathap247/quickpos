@@ -9,6 +9,10 @@ import '../domain/payment_plan.dart';
 import '../domain/sale.dart';
 import '../hardware/hardware.dart';
 import 'card_payment_dialog.dart';
+import 'problems.dart';
+import 'qr_view.dart';
+import '../domain/gift_card.dart';
+import '../receipt/receipt_builder.dart' show maskCode;
 
 /// Saves the fully paid sale. Returns the saved sale and the printed receipt.
 /// Saves the paid sale. Returns it, its receipt, and whether the receipt
@@ -30,7 +34,25 @@ class PaymentScreen extends StatefulWidget {
     this.printed = true,
     this.onPrint,
     this.autoNext = const Duration(seconds: 4),
+    this.cashOutMaxCents = 0,
+    this.giftCardBalance,
+    this.onProgress,
+    this.receiptUrl,
   });
+
+  /// Most EFTPOS cash out a customer can take with a card payment; 0 is off.
+  final int cashOutMaxCents;
+
+
+  /// Looks up a gift card or store credit; null hides gift cards (the till
+  /// is not connected). Returns null when not connected.
+  final Future<GiftCardBalance?> Function(String code)? giftCardBalance;
+
+  /// Tells the customer display what is left to pay.
+  final ValueChanged<int>? onProgress;
+
+  /// The customer's receipt link, shown as a QR code once paid.
+  final Future<String?> Function(CompletedSale sale)? receiptUrl;
   final int totalCents;
   final CompletePayment onComplete;
   final PaymentTerminal terminal;
@@ -66,6 +88,12 @@ class _PaymentScreenState extends State<PaymentScreen> {
   final _amount = TextEditingController();
   final _reference = TextEditingController();
   bool _moto = false;
+  int _cashOut = 0;
+  String? _receiptUrl;
+  String? _giftError;
+
+  List<Tender> get _tenders =>
+      [for (final t in Tender.values) if (t != Tender.giftcard || widget.giftCardBalance != null) t];
 
   int get _tendered => _taps.fold(0, (s, c) => s + c);
 
@@ -80,6 +108,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
   void initState() {
     super.initState();
     _resetFields();
+    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onProgress?.call(_plan.remainingCents));
     final quick = widget.quick;
     if (quick == Tender.cash) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _cash(_plan.cashDue.dueCents));
@@ -122,6 +151,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
     _amount.text = (_plan.remainingCents / 100).toStringAsFixed(2);
     _reference.clear();
     _moto = false;
+    _cashOut = 0;
+    _giftError = null;
   }
 
   /// Amount typed for a card or transfer, capped by what is left.
@@ -134,6 +165,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
   Future<void> _afterPayment() async {
     _taps.clear();
     _resetFields();
+    widget.onProgress?.call(_plan.remainingCents);
     if (!_plan.isPaid) {
       setState(() {});
       return;
@@ -152,6 +184,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
           _printFailed = widget.printed && !printedOk;
         });
         _startAutoNext();
+        final url = await widget.receiptUrl?.call(sale).catchError((Object _) => null);
+        if (mounted && url != null) setState(() => _receiptUrl = url);
       }
     } catch (e) {
       if (mounted) {
@@ -176,6 +210,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
   Future<void> _card() async {
     final amount = _typedAmount;
     if (amount == null || _busy) return;
+    final cashOut = _moto ? 0 : _cashOut;
     final outcome = await showDialog<CardOutcome>(
       context: context,
       barrierDismissible: false,
@@ -184,19 +219,67 @@ class _PaymentScreenState extends State<PaymentScreen> {
         amountCents: amount,
         newReference: widget.newId,
         moto: _moto,
+        cashOutCents: cashOut,
       ),
     );
     if (outcome == null || !mounted) return;
-    _plan.add(SalePayment(
-      id: widget.newId(),
-      tender: Tender.card,
-      amountCents: amount,
-      reference: outcome.result.authCode,
-      cardLabel: outcome.result.cardLabel,
-      moto: _moto,
-      confirmedManually: outcome.confirmedManually,
-    ));
+    _plan.addCardWithCashOut(
+        SalePayment(
+          id: widget.newId(),
+          tender: Tender.card,
+          amountCents: amount,
+          reference: outcome.result.authCode,
+          cardLabel: outcome.result.cardLabel,
+          moto: _moto,
+          confirmedManually: outcome.confirmedManually,
+        ),
+        cashOutId: widget.newId(),
+        cashOutCents: cashOut);
+    // The drawer opens when the bill is saved: cash out is a cash payment.
     await _afterPayment();
+  }
+
+  /// Gift card or store credit: look up the balance and use what covers the bill.
+  Future<void> _giftCard() async {
+    final code = cleanGiftCardCode(_reference.text);
+    if (_busy) return;
+    if (code == null) {
+      setState(() => _giftError = 'Type or scan the card code (letters and digits).');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _giftError = null;
+    });
+    try {
+      final b = await widget.giftCardBalance!(code);
+      if (!mounted) return;
+      if (b == null) {
+        setState(() => _giftError = 'This till is not connected to the server, so gift cards can\'t be checked.');
+      } else if (!b.exists) {
+        setState(() => _giftError = 'No gift card or store credit with code $code.');
+      } else if (b.balanceCents <= 0) {
+        setState(() => _giftError = 'Card $code has no money left.');
+      } else {
+        final use = b.balanceCents < _plan.remainingCents ? b.balanceCents : _plan.remainingCents;
+        _plan.add(SalePayment(id: widget.newId(), tender: Tender.giftcard, amountCents: use, reference: code));
+        final left = b.balanceCents - use;
+        setState(() => _busy = false);
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(
+                content: Text('${formatCents(use)} from card ${maskCode(code)}. '
+                    '${left > 0 ? '${formatCents(left)} stays on the card.' : 'The card is now empty.'}')));
+        }
+        await _afterPayment();
+        return;
+      }
+    } catch (e) {
+      if (mounted) setState(() => _giftError = 'Could not reach the server to check the card ($e). Take another payment.');
+    } finally {
+      if (mounted && _busy && _sale == null) setState(() => _busy = false);
+    }
   }
 
   Future<void> _other(Tender tender) async {
@@ -244,7 +327,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
       SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(children: [
-          for (final m in Tender.values)
+          for (final m in _tenders)
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: ChoiceChip(
@@ -284,6 +367,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
         Tender.card => _cardView(context),
         Tender.transfer => _transferView(context),
         Tender.ubereats || Tender.doordash => _deliveryView(context, _method),
+        Tender.giftcard => _giftCardView(context),
       };
       return Padding(
         padding: const EdgeInsets.all(16),
@@ -525,19 +609,102 @@ class _PaymentScreenState extends State<PaymentScreen> {
         title: const Text('Phone order'),
         subtitle: const Text('Key the card number on the card machine (card not present)'),
         value: _moto,
-        onChanged: (v) => setState(() => _moto = v),
+        onChanged: (v) => setState(() {
+          _moto = v;
+          if (v) _cashOut = 0;
+        }),
       ),
+      if (widget.cashOutMaxCents > 0 && !_moto) ...[
+        const SizedBox(height: 4),
+        Text('Cash out', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 6),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final c in [0, 2000, 5000, 10000, 20000, 50000])
+            if (c <= widget.cashOutMaxCents)
+              ChoiceChip(
+                key: Key('cashout-$c'),
+                label: Text(c == 0 ? 'None' : formatCents(c).replaceAll('.00', '')),
+                selected: _cashOut == c,
+                onSelected: _busy ? null : (_) => setState(() => _cashOut = c),
+              ),
+          ActionChip(
+            key: const Key('cashout-other'),
+            avatar: const Icon(Icons.edit_outlined, size: 16),
+            label: const Text('Other'),
+            onPressed: _busy ? null : _otherCashOut,
+          ),
+        ]),
+        const SizedBox(height: 4),
+      ],
       const SizedBox(height: 8),
       FilledButton.icon(
         key: const Key('card-charge'),
         onPressed: amount == null || _busy ? null : _card,
         icon: const Icon(Icons.credit_card),
-        label: Text(amount == null ? 'Enter an amount' : 'Charge ${formatCents(amount)} on card machine'),
+        label: Text(amount == null
+            ? 'Enter an amount'
+            : _cashOut > 0 && !_moto
+                ? 'Charge ${formatCents(amount + _cashOut)} (incl. ${formatCents(_cashOut)} cash out)'
+                : 'Charge ${formatCents(amount)} on card machine'),
       ),
       const SizedBox(height: 8),
       Text(widget.terminal.name, style: Theme.of(context).textTheme.bodySmall),
     ]);
   }
+
+  Future<void> _otherCashOut() async {
+    final c = TextEditingController();
+    final cents = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cash out amount'),
+        content: TextField(
+          key: const Key('cashout-amount'),
+          controller: c,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(prefixText: '\$ ', helperText: 'Up to ${formatCents(widget.cashOutMaxCents)}'),
+          onSubmitted: (v) => Navigator.pop(ctx, parseDollars(v)),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(key: const Key('cashout-ok'), onPressed: () => Navigator.pop(ctx, parseDollars(c.text)), child: const Text('OK')),
+        ],
+      ),
+    );
+    c.dispose();
+    if (cents == null || !mounted) return;
+    if (cents < 0 || cents > widget.cashOutMaxCents || cents % 500 != 0) {
+      tellCashier('Cash out must be in \$5 steps, up to ${formatCents(widget.cashOutMaxCents)}.', context: context);
+      return;
+    }
+    setState(() => _cashOut = cents);
+  }
+
+  Widget _giftCardView(BuildContext context) => _form([
+        TextField(
+          key: const Key('giftcard-code'),
+          controller: _reference,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          decoration: InputDecoration(
+            labelText: 'Gift card or store credit code',
+            helperText: 'Scan the card or type the code from the slip',
+            errorText: _giftError,
+          ),
+          onSubmitted: (_) => _giftCard(),
+        ),
+        const SizedBox(height: 12),
+        FilledButton.icon(
+          key: const Key('giftcard-use'),
+          onPressed: _busy ? null : _giftCard,
+          icon: const Icon(Icons.card_giftcard),
+          label: Text(_busy ? 'Checking…' : 'Check balance and use it'),
+        ),
+        const SizedBox(height: 8),
+        const Text('The balance is kept on the server, so this needs the internet. '
+            'If the card covers less than the bill, take the rest another way.'),
+      ]);
 
   Widget _transferView(BuildContext context) {
     final amount = _typedAmount;
@@ -625,7 +792,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
         ),
       ),
     );
-    final hasCash = sale.payments.any((p) => p.tender == Tender.cash);
+    final hasCash = sale.payments.any((p) => p.tender == Tender.cash && !p.cashOut);
+    final cashOut = sale.cashOutCents;
     final left = Column(
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -653,10 +821,21 @@ class _PaymentScreenState extends State<PaymentScreen> {
           ),
           if (sale.changeCents > 0)
             Text('Give: ${changeBreakdown(sale.changeCents)}', textAlign: TextAlign.center, style: t.bodyLarge),
-        ] else
+        ] else if (cashOut <= 0)
           Text('Paid ${formatCents(sale.paidCents)}',
               key: const Key('paid-final'), textAlign: TextAlign.center,
               style: t.displaySmall?.copyWith(color: green, fontWeight: FontWeight.w800)),
+        if (cashOut > 0) ...[
+          Text('Cash out to give', textAlign: TextAlign.center, style: t.titleMedium),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(formatCents(cashOut),
+                key: const Key('cashout-final'),
+                textAlign: TextAlign.center,
+                style: t.displayMedium?.copyWith(color: green, fontWeight: FontWeight.w800)),
+          ),
+          Text('Give: ${changeBreakdown(cashOut)}', textAlign: TextAlign.center, style: t.bodyLarge),
+        ],
         const SizedBox(height: 16),
         Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
           for (final p in sale.payments)
@@ -665,9 +844,10 @@ class _PaymentScreenState extends State<PaymentScreen> {
                 Tender.cash => Icons.payments_outlined,
                 Tender.card => Icons.credit_card,
                 Tender.transfer => Icons.account_balance_outlined,
+                Tender.giftcard => Icons.card_giftcard,
                 _ => Icons.delivery_dining_outlined,
               }, size: 18),
-              label: Text('${p.tender.label} ${formatCents(p.amountCents)}'),
+              label: Text('${p.label} ${formatCents(p.cashOut ? -p.amountCents : p.amountCents)}'),
             ),
         ]),
         const SizedBox(height: 8),
@@ -695,6 +875,27 @@ class _PaymentScreenState extends State<PaymentScreen> {
               },
               icon: const Icon(Icons.print_outlined),
               label: Text(_printFailed ? 'Try printing again' : 'Print receipt'),
+            ),
+          ),
+        ],
+        if (_receiptUrl != null) ...[
+          const SizedBox(height: 8),
+          Center(
+            child: TextButton.icon(
+              key: const Key('receipt-qr'),
+              onPressed: () {
+                _stayHere();
+                showDialog<void>(
+                  context: context,
+                  builder: (c) => AlertDialog(
+                    title: const Text('Receipt on the customer\'s phone'),
+                    content: SizedBox(width: 260, height: 260, child: QrView(_receiptUrl!)),
+                    actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Done'))],
+                  ),
+                );
+              },
+              icon: const Icon(Icons.qr_code_2),
+              label: const Text('Show receipt QR code'),
             ),
           ),
         ],

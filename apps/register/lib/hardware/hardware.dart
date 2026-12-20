@@ -6,8 +6,10 @@ library;
 import 'dart:async';
 import 'dart:developer' as dev;
 
+import 'customer_display.dart';
 import 'payment_terminal.dart';
 
+export 'customer_display.dart';
 export 'payment_terminal.dart';
 
 /// Produces scanned barcodes. Most USB and Bluetooth scanners act as a
@@ -107,7 +109,9 @@ class HardwareKit {
     CashDrawer? drawer,
     Scale? scale,
     PaymentTerminal? terminal,
+    CustomerDisplay? display,
   })  : terminal = terminal ?? SimulatedTerminal(),
+        display = display ?? const NoCustomerDisplay(),
         scanner = scanner ?? KeyboardWedgeScanner(),
         printer = printer ?? LogReceiptPrinter(),
         drawer = drawer ?? NoCashDrawer(),
@@ -135,6 +139,9 @@ class HardwareKit {
       return false;
     }
   }
+
+  /// The screen facing the customer; switched on in Store and printer.
+  CustomerDisplay display;
 
   final BarcodeScanner scanner;
   final ReceiptPrinter printer;

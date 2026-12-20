@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:uuid/uuid.dart';
 
 import '../core/cash.dart';
@@ -62,6 +64,8 @@ class Checkout {
       memberId: basket.member?.id,
       memberName: basket.member?.name,
       ageVerified: basket.ageVerified,
+      ageCheck: basket.ageVerified ? basket.ageCheck?.name : null,
+      receiptKey: newReceiptKey(),
       staffId: staffId,
       staffName: staffName,
       startedAt: started == null || started.isAfter(now) ? null : started,
@@ -129,4 +133,12 @@ class Checkout {
   }
 
   String newId() => _newId();
+}
+
+final _secure = Random.secure();
+
+/// 16 random letters and digits (about 95 bits) for a receipt link.
+String newReceiptKey() {
+  const chars = 'abcdefghijkmnpqrstuvwxyz23456789';
+  return String.fromCharCodes([for (var i = 0; i < 16; i++) chars.codeUnitAt(_secure.nextInt(chars.length))]);
 }
