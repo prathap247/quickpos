@@ -22,6 +22,41 @@ export function priceForMargin(costCents: number, marginBp: number, gstFree: boo
   return Math.floor((incl + 10) / 10) * 10 - 1;
 }
 
+export interface CostChange {
+  id: string; name: string; price: number; cost: number; previous: number; gstFree: boolean; kg: boolean; at: string;
+  /** Margin before and after the cost change, in basis points. */
+  was: number | null; now: number | null;
+  /** The price that keeps the old margin, when it is above today's price. */
+  suggest: number | null;
+}
+
+/** Products whose supplier cost changed in the last [days] days, biggest rise first. */
+export async function costChanges(pool: pg.Pool, storeId: string, days: number, tz: string): Promise<CostChange[]> {
+  const { rows } = await pool.query<{ id: string; name: string; price_cents: string; cost_cents: string; previous_cost_cents: string;
+    gst_free: boolean; sold_by_weight: boolean; at: string; repriced: boolean }>(
+    `SELECT id, name, price_cents, cost_cents, previous_cost_cents, gst_free, sold_by_weight,
+            to_char(cost_changed_at AT TIME ZONE $3, 'DD Mon') AS at,
+            coalesce(price_changed_at >= cost_changed_at, false) AS repriced
+       FROM products
+      WHERE store_id = $1 AND active AND previous_cost_cents IS NOT NULL
+        AND cost_changed_at > now() - make_interval(days => $2)
+      ORDER BY (cost_cents - previous_cost_cents)::float / greatest(previous_cost_cents, 1) DESC, name LIMIT 500`,
+    [storeId, days, tz],
+  );
+  return rows.map((r) => {
+    const price = Number(r.price_cents);
+    const cost = Number(r.cost_cents);
+    const previous = Number(r.previous_cost_cents);
+    const was = marginBasisPoints(price, previous, r.gst_free);
+    // Once the price has been changed since the cost rise, it is dealt with.
+    const s = cost > previous && was != null && !r.repriced ? priceForMargin(cost, was, r.gst_free) : null;
+    return {
+      id: r.id, name: r.name, price, cost, previous, gstFree: r.gst_free, kg: r.sold_by_weight, at: r.at,
+      was, now: marginBasisPoints(price, cost, r.gst_free), suggest: s != null && s > price ? s : null,
+    };
+  });
+}
+
 // ---- EAN-13 barcodes for shelf labels --------------------------------------
 
 const L = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001', '0101111', '0111011', '0110111', '0001011'];
@@ -223,42 +258,54 @@ export const shopRoutes =
     app.get('/owner/products/costs', async (req, reply) => {
       const o = await guard(pool, req, reply);
       if (!o) return;
-      const days = z.coerce.number().int().min(1).max(365).catch(30).parse((req.query as Form).days);
-      const { rows } = await pool.query<{ id: string; name: string; price_cents: string; cost_cents: string; previous_cost_cents: string;
-        gst_free: boolean; sold_by_weight: boolean; at: string }>(
-        `SELECT id, name, price_cents, cost_cents, previous_cost_cents, gst_free, sold_by_weight,
-                to_char(cost_changed_at AT TIME ZONE $3, 'DD Mon') AS at
-           FROM products
-          WHERE store_id = $1 AND active AND previous_cost_cents IS NOT NULL
-            AND cost_changed_at > now() - make_interval(days => $2)
-          ORDER BY (cost_cents - previous_cost_cents)::float / greatest(previous_cost_cents, 1) DESC, name LIMIT 500`,
-        [o.storeId, days, o.tz],
-      );
+      const q = req.query as Form;
+      const days = z.coerce.number().int().min(1).max(365).catch(30).parse(q.days);
+      const rows = await costChanges(pool, o.storeId, days, o.tz);
+      const waiting = rows.filter((r) => r.suggest != null);
       const list = rows
         .map((r) => {
-          const price = Number(r.price_cents);
-          const was = marginBasisPoints(price, Number(r.previous_cost_cents), r.gst_free);
-          const now = marginBasisPoints(price, Number(r.cost_cents), r.gst_free);
-          const up = Number(r.cost_cents) > Number(r.previous_cost_cents);
-          const suggest = up && was != null ? priceForMargin(Number(r.cost_cents), was, r.gst_free) : null;
-          const change = ((Number(r.cost_cents) - Number(r.previous_cost_cents)) * 100) / Math.max(1, Number(r.previous_cost_cents));
-          const unit = r.sold_by_weight ? '/kg' : '';
+          const change = ((r.cost - r.previous) * 100) / Math.max(1, r.previous);
+          const unit = r.kg ? '/kg' : '';
           return `<tr><td><a href="/owner/products/edit?id=${encodeURIComponent(r.id)}">${esc(r.name)}</a><div class="mute small" style="margin:0">${esc(r.at)}</div></td>
-            <td class="n">${money(r.previous_cost_cents)}${unit} → ${money(r.cost_cents)}${unit} <span class="${up ? 'bad' : 'ok'}">${change > 0 ? '+' : ''}${change.toFixed(1)}%</span></td>
-            <td class="n">${money(price)}${unit}</td><td class="n">${pct(was)} → <span class="${now != null && was != null && now < was ? 'bad' : ''}">${pct(now)}</span></td>
-            <td class="n">${suggest != null && suggest > price ? `<b>${money(suggest)}${unit}</b>` : '<span class="mute">No change</span>'}</td></tr>`;
+            <td class="n">${money(r.previous)}${unit} → ${money(r.cost)}${unit} <span class="${r.cost > r.previous ? 'bad' : 'ok'}">${change > 0 ? '+' : ''}${change.toFixed(1)}%</span></td>
+            <td class="n">${money(r.price)}${unit}</td><td class="n">${pct(r.was)} → <span class="${r.now != null && r.was != null && r.now < r.was ? 'bad' : ''}">${pct(r.now)}</span></td>
+            <td class="n">${r.suggest != null
+              ? `<form class="inline" method="post" action="/owner/products/costs/apply"><input type="hidden" name="ids" value="${esc(r.id)}"><input type="hidden" name="days" value="${days}"><button type="submit">Use ${money(r.suggest)}${unit}</button></form>`
+              : '<span class="mute">No change</span>'}</td></tr>`;
         })
         .join('');
       return shell(
         o,
         'products',
         'Cost changes',
-        `<section class="card"><h2>Supplier cost changes, last ${days} days (${rows.length})
+        `${notice(q.saved ? `New price on ${q.saved}. Tills pick it up within seconds.` : undefined)}<section class="card"><h2>Supplier cost changes, last ${days} days (${rows.length})
             <a class="small" href="/owner/products">Back to products</a></h2>
-          <p class="mute">When a delivery or an edit changes a cost, the product shows here. The suggested price keeps the margin it had before, rounded up to end in 9c. Open a product to change its price.</p>
+          <p class="mute">When a delivery or an edit changes a cost, the product shows here. The suggested price keeps the margin it had before, rounded up to end in 9c. One tap sets it; tills pick it up within seconds.</p>
+          ${waiting.length > 1 ? `<form method="post" action="/owner/products/costs/apply" class="actions" style="margin:0 0 12px"><input type="hidden" name="ids" value="${esc(waiting.map((r) => r.id).join(','))}"><input type="hidden" name="days" value="${days}"><button type="submit">Update all ${waiting.length} to the suggested price</button></form>` : ''}
           ${rows.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">Cost ex GST</th><th class="n">Price</th><th class="n">Margin</th><th class="n">Suggested price</th></tr>${list}</table></div>` : '<p class="mute">No cost changes in this time.</p>'}
         </section>`,
       );
+    });
+
+    /** Sets the suggested price on the listed products (one, or all waiting). */
+    app.post('/owner/products/costs/apply', async (req, reply) => {
+      const o = await guard(pool, req, reply, true);
+      if (!o) return;
+      const f = (req.body ?? {}) as Form;
+      const days = z.coerce.number().int().min(1).max(365).catch(30).parse(f.days);
+      const want = new Set((f.ids ?? '').split(',').map((x) => x.trim()).filter(Boolean));
+      // Prices are worked out again here, never taken from the form.
+      const todo = (await costChanges(pool, o.storeId, days, o.tz)).filter((r) => want.has(r.id) && r.suggest != null);
+      for (const r of todo) {
+        await pool.query(
+          `UPDATE products SET price_cents = $3, price_changed_at = clock_timestamp(), updated_at = clock_timestamp()
+            WHERE id = $1 AND store_id = $2 AND price_cents = $4`,
+          [r.id, o.storeId, r.suggest, r.price],
+        );
+      }
+      req.log.info({ storeId: o.storeId, by: o.userId, products: todo.length }, 'suggested prices applied');
+      const saved = todo.length === 1 ? todo[0]!.name : `${todo.length} products`;
+      return reply.redirect(`/owner/products/costs?days=${days}&saved=${encodeURIComponent(saved)}`, 303);
     });
 
     // ---- shelf labels -------------------------------------------------------

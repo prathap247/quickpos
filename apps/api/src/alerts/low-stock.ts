@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { esc, money } from '../owner/html.js';
 import type { Email, Mailer } from './email.js';
 import { COVER_DAYS, qtyText, type StockLevel, stockLevels } from './stock-levels.js';
+import { type AttentionItem, attentionItems } from '../owner/attention.js';
 
 /** Products listed in one email at most; the rest are counted. */
 const MAX_ROWS = 200;
@@ -66,37 +67,82 @@ ${stockUrl ? `<p style="margin-top:20px"><a href="${esc(stockUrl)}" style="backg
 
 export type AlertResult = { status: 'sent' | 'nothing' | 'failed' | 'test'; items: number; error?: string };
 
+/** Yesterday's takings against the same weekday the week before. */
+export interface Yesterday { day: string; sales: number; bills: number; prevSales: number; prevBills: number }
+
+async function yesterday(pool: pg.Pool, storeId: string, now: Date): Promise<Yesterday> {
+  const r = await pool.query<{ day: string; sales: string; bills: string; prev_sales: string; prev_bills: string }>(
+    `WITH d AS (SELECT (($2::timestamptz AT TIME ZONE timezone)::date - 1) AS day, timezone AS tz FROM stores WHERE id = $1)
+     SELECT to_char(d.day, 'Dy DD Mon') AS day,
+            coalesce(sum(s.total_cents) FILTER (WHERE s.created_at >= d.day::timestamp AT TIME ZONE d.tz AND s.created_at < (d.day + 1)::timestamp AT TIME ZONE d.tz), 0) AS sales,
+            count(*) FILTER (WHERE s.status = 'completed' AND s.created_at >= d.day::timestamp AT TIME ZONE d.tz AND s.created_at < (d.day + 1)::timestamp AT TIME ZONE d.tz) AS bills,
+            coalesce(sum(s.total_cents) FILTER (WHERE s.created_at >= (d.day - 7)::timestamp AT TIME ZONE d.tz AND s.created_at < (d.day - 6)::timestamp AT TIME ZONE d.tz), 0) AS prev_sales,
+            count(*) FILTER (WHERE s.status = 'completed' AND s.created_at >= (d.day - 7)::timestamp AT TIME ZONE d.tz AND s.created_at < (d.day - 6)::timestamp AT TIME ZONE d.tz) AS prev_bills
+       FROM d LEFT JOIN sales s ON s.store_id = $1 AND s.status <> 'voided'
+        AND s.created_at >= (d.day - 7)::timestamp AT TIME ZONE d.tz AND s.created_at < (d.day + 1)::timestamp AT TIME ZONE d.tz
+      GROUP BY d.day`,
+    [storeId, now.toISOString()],
+  );
+  const x = r.rows[0]!;
+  return { day: x.day, sales: Number(x.sales), bills: Number(x.bills), prevSales: Number(x.prev_sales), prevBills: Number(x.prev_bills) };
+}
+
+const vs = (a: number, b: number) => (b ? ` (${a >= b ? '+' : '-'}${Math.abs(Math.round(((a - b) / b) * 100))}% on last week)` : '');
+
+/** The top of the morning email: yesterday, then what needs the owner. Low stock follows. */
+export function morningSummary(storeName: string, y: Yesterday, attention: AttentionItem[], baseUrl?: string): { html: string; text: string } {
+  const link = (href: string) => (baseUrl ? `${baseUrl}${href}` : undefined);
+  const html = `<div style="font:15px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;color:#1d2330;max-width:680px">
+<h2 style="font-size:18px;margin:0 0 4px">${esc(storeName)}: good morning</h2>
+<p style="margin:0 0 12px"><b>Yesterday (${esc(y.day)})</b>: ${money(y.sales)} from ${y.bills} customer${y.bills === 1 ? '' : 's'}${esc(vs(y.sales, y.prevSales))}.</p>
+${attention.length
+  ? `<p style="margin:0 0 4px"><b>Needs your attention</b></p><ul style="margin:0 0 16px;padding-left:20px">${attention
+      .map((i) => `<li style="margin:0 0 4px;color:${i.tone === 'bad' ? '#b42318' : '#1d2330'}">${link(i.href) ? `<a href="${esc(link(i.href))}" style="color:inherit">${esc(i.text)}</a>` : esc(i.text)}</li>`)
+      .join('')}</ul>`
+  : '<p style="margin:0 0 16px;color:#1f7a5a"><b>All clear.</b> Nothing needs you this morning.</p>'}</div>`;
+  const text = [
+    `${storeName}: good morning`,
+    '',
+    `Yesterday (${y.day}): ${money(y.sales)} from ${y.bills} customer${y.bills === 1 ? '' : 's'}${vs(y.sales, y.prevSales)}.`,
+    '',
+    ...(attention.length ? ['Needs your attention:', ...attention.map((i) => `- ${i.text}${link(i.href) ? ` (${link(i.href)})` : ''}`)] : ['All clear. Nothing needs you this morning.']),
+    '',
+  ].join('\n');
+  return { html, text };
+}
+
 /**
- * Builds and sends one store's summary, and logs it. With `test`, sends even
- * when nothing is low, so the owner can check it arrives.
+ * The owner's morning email: yesterday's takings, what needs them (cash
+ * short, cost rises to price, offers ending, money owed, quiet tills), then
+ * what is out or running low as an order list. Sent every morning so the
+ * owner need not open the site to know the shop is fine. Logged.
  */
 export async function sendLowStockAlert(
   pool: pg.Pool,
   mailer: Mailer,
   storeId: string,
-  opts: { test?: boolean; publicUrl?: string } = {},
+  opts: { test?: boolean; publicUrl?: string; now?: Date } = {},
 ): Promise<AlertResult> {
-  const s = (await pool.query<{ name: string; alert_emails: string[] }>(`SELECT name, alert_emails FROM stores WHERE id = $1`, [storeId])).rows[0];
+  const s = (await pool.query<{ name: string; alert_emails: string[]; timezone: string }>(`SELECT name, alert_emails, timezone FROM stores WHERE id = $1`, [storeId])).rows[0];
   if (!s || s.alert_emails.length === 0) return { status: 'nothing', items: 0 };
   const items = (await stockLevels(pool, storeId)).filter((i) => i.state !== 'ok');
-  const url = opts.publicUrl ? `${opts.publicUrl.replace(/\/+$/, '')}/owner/stock?show=low` : undefined;
+  const base = opts.publicUrl?.replace(/\/+$/, '');
+  const url = base ? `${base}/owner/stock?show=low` : undefined;
+  // Low and out are listed in full below; the rest of the attention list goes on top.
+  const attention = (await attentionItems(pool, storeId, s.timezone)).filter((i) => i.href !== '/owner/stock?show=low');
+  const top = morningSummary(s.name, await yesterday(pool, storeId, opts.now ?? new Date()), attention, base);
+  const low = items.length ? lowStockEmail(s.name, items, url) : undefined;
+  const subject = `${s.name}: ${[
+    low ? low.subject.slice(s.name.length + 2) : 'stock is fine',
+    attention.length ? `${attention.length} thing${attention.length === 1 ? '' : 's'} to check` : '',
+  ].filter(Boolean).join(', ')}${opts.test ? ' (test)' : ''}`;
+  const mail = { subject, html: top.html + (low?.html ?? ''), text: top.text + (low?.text ?? 'Nothing is out of stock or running low.') };
   let result: AlertResult;
-  if (!items.length && !opts.test) {
-    result = { status: 'nothing', items: 0 };
-  } else {
-    const mail = items.length
-      ? lowStockEmail(s.name, items, url)
-      : {
-          subject: `${s.name}: test low stock email`,
-          html: `<p>This is a test from QuickPOS. Nothing is running low right now, so the daily email would not be sent today.</p>`,
-          text: 'This is a test from QuickPOS. Nothing is running low right now, so the daily email would not be sent today.',
-        };
-    try {
-      await mailer.send({ to: s.alert_emails, ...mail });
-      result = { status: opts.test ? 'test' : 'sent', items: items.length };
-    } catch (e) {
-      result = { status: 'failed', items: items.length, error: e instanceof Error ? e.message.slice(0, 500) : 'failed' };
-    }
+  try {
+    await mailer.send({ to: s.alert_emails, ...mail });
+    result = { status: opts.test ? 'test' : 'sent', items: items.length };
+  } catch (e) {
+    result = { status: 'failed', items: items.length, error: e instanceof Error ? e.message.slice(0, 500) : 'failed' };
   }
   await pool.query(`INSERT INTO alert_log (store_id, recipients, items, status, error) VALUES ($1, $2, $3, $4, $5)`, [
     storeId, s.alert_emails, result.items, result.status, result.error ?? null,
@@ -123,7 +169,7 @@ export async function runDueAlerts(pool: pg.Pool, mailer: Mailer, publicUrl?: st
   const sent: string[] = [];
   for (const { id } of due.rows) {
     try {
-      await sendLowStockAlert(pool, mailer, id, { publicUrl });
+      await sendLowStockAlert(pool, mailer, id, { publicUrl, now });
       sent.push(id);
     } catch (e) {
       console.error(`low stock email for store ${id} failed:`, e instanceof Error ? e.message : e);

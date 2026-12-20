@@ -241,8 +241,8 @@ export const stockRoutes =
               : `<p class="mute">${filtered ? 'No products match.' : f.show === 'archived' ? 'Nothing archived.' : levels.length ? 'Nothing here right now.' : 'No products yet. Add one here, or they arrive when a till syncs.'}</p>`
           }
         </section>
-        <section class="card" id="alerts"><h2>Low stock email</h2>
-          <p class="mute" style="margin-top:0">Once a day, QuickPOS emails a list of what is out or running low, grouped by supplier, with how many to order. No email is sent on a day when nothing is low.</p>
+        <section class="card" id="alerts"><h2>Morning email</h2>
+          <p class="mute" style="margin-top:0">Every morning, QuickPOS emails yesterday's takings against last week, anything that needs you (cash short at end of day, cost rises to price, offers ending, money owed, a till gone quiet), and what is out or running low grouped by supplier with how many to order. One email, so you need not open this site to know the shop is fine.</p>
           ${mail.mailer ? '' : '<p class="notice bad">Email is not set up on this server yet, so nothing will be sent. See "Low stock email" in docs/deploy.md.</p>'}
           <form method="post" action="/owner/stock/alerts" class="fields">
             <label>Send to (up to 5, separated by commas)<input name="emails" type="text" inputmode="email" value="${esc(s.alert_emails.join(', '))}" placeholder="owner@myshop.com.au"></label>

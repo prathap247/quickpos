@@ -679,7 +679,23 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     r = await app.inject({ url: '/owner/products/costs', headers: { cookie } });
     assert.match(r.body, /Lager 375ml/);
     assert.match(r.body, /\$1.80 → \$2.00/);
-    assert.match(r.body, /<b>\$4.49<\/b>/, 'keeps 50.5% margin: 2.00 / (1 - .505) * 1.1 = 4.44, ends in 9');
+    assert.match(r.body, /Use \$4.49/, 'keeps 50.5% margin: 2.00 / (1 - .505) * 1.1 = 4.44, ends in 9');
+
+    // The Today page lists it under Needs your attention, with a link to fix it.
+    r = await app.inject({ url: '/owner/today', headers: { cookie } });
+    assert.match(r.body, /Needs your attention/);
+    assert.match(r.body, /href="\/owner\/products\/costs">1 cost rise waiting for a new price/);
+
+    // One tap sets the suggested price (worked out on the server, not taken from the form).
+    const lager = (await pool.query(`SELECT id FROM products WHERE name = 'Lager 375ml' AND store_id = 'store-1'`)).rows[0]?.id
+      ?? (await pool.query(`SELECT id FROM products WHERE name = 'Lager 375ml'`)).rows[0].id;
+    r = await post('/owner/products/costs/apply', { ids: lager, days: '30', price: '0.01' });
+    assert.equal(r.statusCode, 303);
+    assert.equal(Number((await pool.query(`SELECT price_cents FROM products WHERE id = $1`, [lager])).rows[0].price_cents), 449);
+    r = await app.inject({ url: '/owner/products/costs', headers: { cookie } });
+    assert.doesNotMatch(r.body, /Use \$4.49/, 'nothing left to update');
+    r = await app.inject({ url: '/owner/today', headers: { cookie } });
+    assert.doesNotMatch(r.body, /cost rise waiting/);
 
     r = await app.inject({ url: '/owner/labels?changed=0&q=Lager', headers: { cookie } });
     assert.match(r.body, /class="label"/);
@@ -786,7 +802,8 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(mailer.sent.length, 1);
     const sent = mailer.sent[0]!;
     assert.deepEqual(sent.to, ['boss@shop.example', 'manager@shop.example']);
-    assert.equal(sent.subject, 'Corner Store: 1 out of stock, 1 running low');
+    assert.match(sent.subject, /^Corner Store: 1 out of stock, 1 running low(, \d+ things? to check)? \(test\)$/);
+    assert.match(sent.text, /^Corner Store: good morning\n\nYesterday \(/);
     assert.match(sent.text, /Milk 2L: 17 on hand, alert at 20, runs out 17 days, order 23/);
     assert.match(sent.text, /Bread \(OUT\)/);
     assert.match(sent.html, /https:\/\/pos\.example\/owner\/stock\?show=low/);
@@ -821,7 +838,7 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual((await pool.query(`SELECT alert_emails FROM stores WHERE id = 'shop3'`)).rows[0].alert_emails, []);
     assert.deepEqual(await runDueAlerts(pool, mailer, undefined, new Date('2026-12-22T08:00:00+11:00')), []);
   });
-  test('owner Today page: live totals, tills right now, last week, cashier speed', async () => {
+  test('owner Today page: live totals, tills right now, last week; no cashier speed', async () => {
     const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
     await createStore(pool, { storeId: 'shop4', storeName: 'Live Mart', ownerEmail: 'live@test.example', ownerName: 'Lee', password: 'live pass 66' });
     await pool.query(`UPDATE stores SET timezone = 'Australia/Sydney' WHERE id = 'shop4'`);
@@ -869,21 +886,24 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.match(html, /\$6\.14<\/b><span>Average bill/);
     assert.match(html, /<b>Front till<\/b><\/td>\s*<td>Ann<\/td>/, 'till shows its name and the latest cashier');
     assert.match(html, /tag live">Serving/);
-    // Sam: 4 bills, speed from 3 (40s, 50s, 60s): usual 50s, quickest 40s. Ann: 90s and 120s.
-    assert.match(html, /<b>Sam<\/b> <span class="tag live">Fastest<\/span><\/td>\s*<td class="n">4<\/td>\s*<td class="n">50s<div class="mute small" style="margin:0">from 3 bills<\/div><\/td>\s*<td class="n">40s<\/td>/);
-    assert.match(html, /<b>Ann<\/b><\/td>\s*<td class="n">2<\/td>\s*<td class="n">1m 45s<\/td>\s*<td class="n">1m 30s<\/td>/);
-    assert.doesNotMatch(html, /Unknown/, 'bills without a cashier stay out of speed');
+    assert.doesNotMatch(html, /Cashier speed|Fastest/, 'cashier speed was removed (owner no longer needs it)');
+
+    // End of day $5 short on the front till shows under Needs your attention.
+    await pool.query(
+      `INSERT INTO settlements (id, store_id, register_id, trading_day, sales_cents, by_tender, float_cents, expected_cash_cents,
+                                counted_cash_cents, card_system_cents, card_terminal_cents, created_at)
+       VALUES ('st-live', 'shop4', 'reg-live', (now() AT TIME ZONE 'Australia/Sydney')::date, 4300, '{}', 0, 4300, 3800, 0, 0, now())`,
+    );
+    r = await app.inject({ url: '/owner/today', headers: { cookie } });
+    assert.match(r.body, /Needs your attention/);
+    assert.match(r.body, /<li class="bad"><a href="\/owner\?date=[\d-]+">Front till: cash short \$5\.00 at end of day<\/a>/);
 
     r = await app.inject({ url: '/owner/today?period=7', headers: { cookie } });
-    assert.match(r.body, /<b>Sam<\/b>[^]*?<td class="n">4<\/td>/, 'last week is outside the 7 days that end today');
-    r = await app.inject({ url: '/owner/today?period=28', headers: { cookie } });
-    assert.match(r.body, /<b>Sam<\/b>[^]*?<td class="n">5<\/td>/);
-    r = await app.inject({ url: '/owner/today?period=bogus', headers: { cookie } });
-    assert.equal(r.statusCode, 200);
+    assert.equal(r.statusCode, 200, 'old links with a period still open');
     // Another store's owner sees none of it.
     r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'corner@test.example', password: 'corner pass 5' }) });
     r = await app.inject({ url: '/owner/today', headers: { cookie: String(r.headers['set-cookie']).split(';')[0]! } });
-    assert.doesNotMatch(r.body, /Front till|<b>Sam<\/b>/);
+    assert.doesNotMatch(r.body, /Front till/);
   });
 
   test('a mangled sign-in cookie shows the sign-in page, not a server error', async () => {
