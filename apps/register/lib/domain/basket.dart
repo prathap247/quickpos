@@ -353,17 +353,20 @@ class Basket extends ChangeNotifier {
   }
 
   /// A weighed line's quantity stays 1; 0 removes it.
+  /// No-op for a line no longer in the basket (removed while a dialog was open).
   void setQuantity(String lineId, int quantity) {
     if (quantity <= 0) return remove(lineId);
-    final l = _find(lineId);
-    if (l.isWeighed) return;
+    final l = _findOrNull(lineId);
+    if (l == null || l.isWeighed) return;
     l.quantity = quantity;
     _changed();
   }
 
   void setUnitPrice(String lineId, int priceCents) {
     if (priceCents < 0) throw ArgumentError.value(priceCents, 'priceCents');
-    _find(lineId).unitPriceCents = priceCents;
+    final l = _findOrNull(lineId);
+    if (l == null) return;
+    l.unitPriceCents = priceCents;
     _changed();
   }
 
@@ -379,7 +382,7 @@ class Basket extends ChangeNotifier {
     _changed();
   }
 
-  BasketLine _find(String id) => _lines.firstWhere((l) => l.lineId == id);
+  BasketLine? _findOrNull(String id) => _lines.where((l) => l.lineId == id).firstOrNull;
 
   int get totalCents => _lines.fold(0, (s, l) => s + l.totalCents);
 

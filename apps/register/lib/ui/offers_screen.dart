@@ -4,6 +4,7 @@ import '../core/money.dart';
 import '../domain/offer.dart';
 import '../domain/product.dart';
 import '../services.dart';
+import 'problems.dart';
 import 'theme.dart';
 
 /// Member offers and daily offers (near-expiry and the like). An offer
@@ -38,15 +39,23 @@ class _OffersScreenState extends State<OffersScreen> {
   Future<void> _edit([Offer? existing, Product? product]) async {
     final o = await showDialog<Offer>(
         context: context, builder: (_) => OfferDialog(services: s, existing: existing, product: product));
-    if (o != null) {
+    if (o != null && await _saveOffer(o)) await _load();
+  }
+
+  /// Saves [o]; says so on screen if this till could not.
+  Future<bool> _saveOffer(Offer o) async {
+    try {
       await s.offers.save(o);
-      s.sync?.nudge();
-      await _load();
+    } catch (e) {
+      if (mounted) tellCashier('The offer was not saved ($e). Try again.', context: context);
+      return false;
     }
+    s.sync?.nudge();
+    return true;
   }
 
   Future<void> _end(Offer o) async {
-    await s.offers.save(Offer(
+    final ok = await _saveOffer(Offer(
         id: o.id,
         productId: o.productId,
         priceCents: o.priceCents,
@@ -58,8 +67,7 @@ class _OffersScreenState extends State<OffersScreen> {
         buyQuantity: o.buyQuantity,
         productIds: o.productIds,
         showOnReceipt: o.showOnReceipt));
-    s.sync?.nudge();
-    await _load();
+    if (ok) await _load();
   }
 
   @override

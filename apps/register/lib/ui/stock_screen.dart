@@ -7,6 +7,7 @@ import '../domain/stock.dart';
 import '../data/stock_repository.dart';
 import '../services.dart';
 import 'manager_approval.dart';
+import 'problems.dart';
 import 'shift_gate.dart';
 import 'theme.dart';
 
@@ -128,17 +129,27 @@ class _StockScreenState extends State<StockScreen> {
     final each = pack?.packUnits ?? 1;
     final qty = _mode == StockMode.count ? entry.quantity - now : entry.quantity * each;
     final unitCost = entry.unitCostCents == null ? null : (entry.unitCostCents! + each ~/ 2) ~/ each;
+    // The server takes one move of up to 10 million (units, or grams = 10 tonnes).
+    if (qty.abs() > maxStockMove) {
+      if (mounted) tellCashier('That is too much for one entry. Enter it in smaller parts.', context: context);
+      return;
+    }
     if (qty != 0) {
-      await s.stock!.record(StockMove(
-        id: s.newId(),
-        productId: p.id,
-        quantity: qty,
-        reason: reason,
-        note: entry.note,
-        staffName: (who == null || who.isEmpty) ? null : who,
-        unitCostCents: unitCost,
-        createdAt: s.clock(),
-      ));
+      try {
+        await s.stock!.record(StockMove(
+          id: s.newId(),
+          productId: p.id,
+          quantity: qty,
+          reason: reason,
+          note: entry.note,
+          staffName: (who == null || who.isEmpty) ? null : who,
+          unitCostCents: unitCost,
+          createdAt: s.clock(),
+        ));
+      } catch (e) {
+        if (mounted) tellCashier('Stock for ${p.name} was not changed ($e). Try again.', context: context);
+        return;
+      }
     }
     // A new cost: offer a price that keeps the margin, on what was received.
     final priced = pack ?? p;
@@ -149,10 +160,15 @@ class _StockScreenState extends State<StockScreen> {
               builder: (_) => CostChangeDialog(product: priced, newCostCents: entry.unitCostCents!),
             )
           : null;
-      await s.products.upsertAll([
-        priced.copyWith(costCents: entry.unitCostCents, priceCents: newPrice),
-        if (pack != null && unitCost != p.costCents) p.copyWith(costCents: unitCost),
-      ]);
+      try {
+        await s.products.upsertAll([
+          priced.copyWith(costCents: entry.unitCostCents, priceCents: newPrice),
+          if (pack != null && unitCost != p.costCents) p.copyWith(costCents: unitCost),
+        ]);
+      } catch (e) {
+        // The stock is in; only the new cost or price is missing.
+        if (mounted) tellCashier('Stock was saved, but the new cost was not ($e). Change it on the product.', context: context);
+      }
     }
     s.sync?.nudge();
     if (!mounted) return;

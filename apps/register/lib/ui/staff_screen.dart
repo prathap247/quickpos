@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/staff_repository.dart';
 import '../domain/staff.dart';
+import 'problems.dart';
 
 /// Managers add cashiers and reset their PINs; the owner manages everyone.
 class StaffScreen extends StatefulWidget {
@@ -46,7 +47,12 @@ class _StaffScreenState extends State<StaffScreen> {
       ),
     );
     if (saved != null) {
-      await widget.repo.save(saved);
+      try {
+        await widget.repo.save(saved);
+      } catch (e) {
+        if (mounted) tellCashier('${saved.name} was not saved ($e). Try again.', context: context);
+        return;
+      }
       await _load();
     }
   }

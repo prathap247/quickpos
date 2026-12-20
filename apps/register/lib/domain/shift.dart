@@ -14,8 +14,14 @@ class CashCount {
 
   static CashCount fromJson(String? s) {
     if (s == null || s.isEmpty) return const CashCount();
-    final m = jsonDecode(s) as Map<String, dynamic>;
-    return CashCount({for (final e in m.entries) int.parse(e.key): e.value as int});
+    // Entries that are not a coin or note with a whole count are skipped.
+    final m = jsonDecode(s);
+    if (m is! Map) return const CashCount();
+    return CashCount({
+      for (final e in m.entries)
+        if (int.tryParse('${e.key}') != null && e.value is int && (e.value as int) >= 0)
+          int.parse('${e.key}'): e.value as int,
+    });
   }
 }
 

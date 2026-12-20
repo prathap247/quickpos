@@ -22,8 +22,14 @@ if (!mailer) app.log.info('low stock emails are off: set RESEND_API_KEY and ALER
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.once(sig, async () => {
     stopAlerts?.();
-    await app.close();
-    await pool.end();
+    // Always exit, even if closing hangs on a dropped database connection.
+    setTimeout(() => process.exit(0), 10_000).unref();
+    try {
+      await app.close();
+      await pool.end();
+    } catch (e) {
+      console.error('shutdown:', e);
+    }
     process.exit(0);
   });
 }

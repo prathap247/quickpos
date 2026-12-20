@@ -42,6 +42,7 @@ class _MemberDialogState extends State<MemberDialog> {
   bool _adding = false;
   bool _more = false;
   String? _error;
+  bool _saving = false;
   int _seq = 0;
 
   @override
@@ -102,7 +103,20 @@ class _MemberDialogState extends State<MemberDialog> {
     });
   }
 
+  /// One save at a time: a double tap must not sign up the same person twice.
   Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await _checkAndSave();
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not save the member on this till ($e). Try again.');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _checkAndSave() async {
     final name = _name.text.trim();
     final phone = _phone.text.trim();
     if (phone.isEmpty && name.isEmpty) return setState(() => _error = 'Enter their mobile and name');
@@ -150,7 +164,7 @@ class _MemberDialogState extends State<MemberDialog> {
               TextButton(onPressed: () => setState(() => _adding = false), child: const Text('Back')),
               FilledButton.icon(
                   key: const Key('member-save'),
-                  onPressed: _save,
+                  onPressed: _saving ? null : _save,
                   icon: const Icon(Icons.check),
                   label: const Text('Save and add to bill')),
             ]

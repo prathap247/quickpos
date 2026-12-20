@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:developer' as dev;
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -100,9 +101,20 @@ class SqliteParkedSaleRepository implements ParkedSaleRepository {
       label: r['label'] as String?,
       staffName: r['staff_name'] as String?);
 
+  /// A row this version cannot read (damaged, or from a much older till) is
+  /// left out and logged, so one bad row never hides every other parked sale.
   @override
-  Future<List<ParkedSale>> all() async =>
-      [for (final r in await _db.query('parked_sales', orderBy: 'created_at')) _fromRow(r)];
+  Future<List<ParkedSale>> all() async {
+    final out = <ParkedSale>[];
+    for (final r in await _db.query('parked_sales', orderBy: 'created_at')) {
+      try {
+        out.add(_fromRow(r));
+      } catch (e, st) {
+        dev.log('parked sale ${r['id']} could not be read', error: e, stackTrace: st, name: 'quickpos');
+      }
+    }
+    return out;
+  }
 
   @override
   Future<ParkedSale?> take(String id) => _db.transaction((txn) async {

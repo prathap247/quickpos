@@ -6,6 +6,7 @@ import { costFloorCents, isBelowCost, marginBasisPoints } from '../core/money.js
 import { changeEmail, MIN_PASSWORD, setPassword } from '../auth/accounts.js';
 import { verifyPassword } from '../auth/crypto.js';
 import { saveMember, saveOffer } from '../routes/loyalty.js';
+import { inTransaction } from '../db/pool.js';
 
 /** "7.5" → 750 basis points; empty → 0; anything outside 0–50% → undefined. */
 export function parsePct(text: string | undefined): number | undefined {
@@ -194,7 +195,7 @@ export const backOfficeRoutes =
       if (!draft.name) return redo('Enter a name.');
       if (price === undefined || cost === undefined) return redo('Enter the sell price and cost as dollars, like 3.50.');
       if (member === undefined) return redo('Member price must be dollars, like 3.00, or blank.');
-      if (reorder != null && !(Number.isInteger(reorder) && reorder >= 0)) return redo('Low stock alert must be a whole number.');
+      if (reorder != null && !(Number.isInteger(reorder) && reorder >= 0 && reorder <= 1_000_000)) return redo('Low stock alert must be a whole number from 0 to 1,000,000.');
       if (draft.pack_name) {
         if (!(Number.isInteger(draft.pack_units) && draft.pack_units! >= 2 && draft.pack_units! <= 1000))
           return redo('Enter how many singles are in the pack (2 or more).');
@@ -361,15 +362,7 @@ export const backOfficeRoutes =
         buyQuantity: 1,
         productIds: [],
       };
-      const client = await pool.connect();
-      let err: string | null;
-      try {
-        await client.query('BEGIN');
-        err = await saveOffer(client, o.storeId, offer);
-        await client.query(err ? 'ROLLBACK' : 'COMMIT');
-      } finally {
-        client.release();
-      }
+      const err = await inTransaction(pool, (c) => saveOffer(c, o.storeId, offer), (e) => !e);
       if (err) return offersPage(o, undefined, err, f);
       const floor = costFloorCents(Number(p.cost_cents), p.gst_free);
       const raised = price < floor ? ` It was below cost, so it sells at ${money(floor)}.` : '';
@@ -418,15 +411,7 @@ export const backOfficeRoutes =
         endsAt: await at(date.parse(f.ends || undefined), 1),
         active: true,
       };
-      const client = await pool.connect();
-      let err: string | null;
-      try {
-        await client.query('BEGIN');
-        err = await saveOffer(client, o.storeId, offer);
-        await client.query(err ? 'ROLLBACK' : 'COMMIT');
-      } finally {
-        client.release();
-      }
+      const err = await inTransaction(pool, (c) => saveOffer(c, o.storeId, offer), (e) => !e);
       if (err) return fail(err);
       return reply.redirect(`/owner/offers?saved=${encodeURIComponent(`Deal saved: ${offer.label} on ${list.length} product${list.length === 1 ? '' : 's'}.`)}`, 303);
     });
@@ -512,25 +497,19 @@ export const backOfficeRoutes =
         const taken = await pool.query(`SELECT 1 FROM members WHERE store_id = $1 AND lower(email) = lower($2) AND active AND id <> $3`, [o.storeId, email, memberId]);
         if (taken.rowCount) return membersPage(o, '', undefined, 'A member already has this email.', f);
       }
-      const client = await pool.connect();
-      let err: string | null;
-      try {
-        await client.query('BEGIN');
-        err = await saveMember(client, o.storeId, {
-          id: memberId,
-          name: f.name.trim().slice(0, 100),
-          phone: f.phone?.trim() || null,
-          email: f.email?.trim() || null,
-          cardCode: f.cardCode?.trim() || null,
-          active: true,
-          discountBp,
-        });
-        await client.query(err ? 'ROLLBACK' : 'COMMIT');
-      } finally {
-        client.release();
-      }
+      const name = f.name.trim().slice(0, 100);
+      const member = {
+        id: memberId,
+        name,
+        phone: f.phone?.trim() || null,
+        email: f.email?.trim() || null,
+        cardCode: f.cardCode?.trim() || null,
+        active: true,
+        discountBp,
+      };
+      const err = await inTransaction(pool, (c) => saveMember(c, o.storeId, member), (e) => !e);
       if (err) return membersPage(o, '', undefined, err, f);
-      return reply.redirect(`/owner/members?saved=${encodeURIComponent(`Added ${f.name.trim()}`)}`, 303);
+      return reply.redirect(`/owner/members?saved=${encodeURIComponent(`Added ${name}`)}`, 303);
     });
 
     app.post('/owner/members/:id/discount', async (req, reply) => {
