@@ -58,6 +58,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   List<String> _categories = const [];
   String? _category;
   bool _showProfit = true;
+
+  /// On a phone: 0 shows the products, 1 the basket.
+  int _phoneTab = 0;
   StreamSubscription<String>? _scanSub;
   Timer? _debounce;
   int _searchSeq = 0;
@@ -730,46 +733,94 @@ class _RegisterScreenState extends State<RegisterScreen> {
     );
   }
 
+  Future<void> _openBills() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => SalesHistoryScreen(services: widget.services, session: widget.session)));
+    _queryFocus.requestFocus();
+  }
+
+  Future<void> _openProducts() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProductsScreen(services: widget.services)));
+    _loadCategories();
+    _loadDepartments();
+    _search(_query.text);
+    _queryFocus.requestFocus();
+  }
+
+  Future<void> _openStock() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => StockScreen(services: widget.services, session: widget.session)));
+    _queryFocus.requestFocus();
+  }
+
+  Widget _phoneDrawer() {
+    final t = Theme.of(context).textTheme;
+    Widget item(String key, IconData icon, String label, Future<void> Function() open) => ListTile(
+          key: Key(key),
+          leading: Icon(icon),
+          title: Text(label),
+          onTap: () {
+            Navigator.of(context).pop();
+            open();
+          },
+        );
+    return Drawer(
+      child: SafeArea(
+        child: ListView(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 4),
+            child: Text(widget.services.store.name, style: t.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+          ),
+          if (widget.session != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              child: Text('Signed in: ${widget.session!.staff.name}', style: t.bodyMedium),
+            ),
+          const Divider(),
+          item('open-sales', Icons.receipt_long_outlined, 'Bills and returns', _openBills),
+          item('open-products', Icons.inventory_2_outlined, 'Products', _openProducts),
+          if (widget.services.stock != null) item('open-stock', Icons.warehouse_outlined, 'Stock', _openStock),
+          const Divider(),
+          SwitchListTile(
+            key: const Key('show-profit'),
+            secondary: const Icon(Icons.trending_up),
+            title: const Text('Show cost and profit'),
+            value: _showProfit,
+            onChanged: (v) => setState(() => _showProfit = v),
+          ),
+        ]),
+      ),
+    );
+  }
+
   Widget _scaffold(BuildContext context) {
+    final phone = MediaQuery.sizeOf(context).width < 600;
     return Scaffold(
       appBar: AppBar(
         title: const Text('QuickPOS', key: Key('app-title'), style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 0.2)),
         actions: [
           if (widget.services.sync != null) SyncIndicator(services: widget.services, session: widget.session),
-          IconButton(
-            key: const Key('open-sales'),
-            tooltip: 'Bills and returns',
-            icon: const Icon(Icons.receipt_long_outlined),
-            onPressed: () async {
-              await Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => SalesHistoryScreen(services: widget.services, session: widget.session)));
-              _queryFocus.requestFocus();
-            },
-          ),
-          IconButton(
-            key: const Key('open-products'),
-            tooltip: 'Products',
-            icon: const Icon(Icons.inventory_2_outlined),
-            onPressed: () async {
-              await Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => ProductsScreen(services: widget.services)));
-              _loadCategories();
-              _loadDepartments();
-              _search(_query.text);
-              _queryFocus.requestFocus();
-            },
-          ),
-          if (widget.services.stock != null)
+          if (!phone) ...[
             IconButton(
-              key: const Key('open-stock'),
-              tooltip: 'Stock',
-              icon: const Icon(Icons.warehouse_outlined),
-              onPressed: () async {
-                await Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => StockScreen(services: widget.services, session: widget.session)));
-                _queryFocus.requestFocus();
-              },
+              key: const Key('open-sales'),
+              tooltip: 'Bills and returns',
+              icon: const Icon(Icons.receipt_long_outlined),
+              onPressed: _openBills,
             ),
+            IconButton(
+              key: const Key('open-products'),
+              tooltip: 'Products',
+              icon: const Icon(Icons.inventory_2_outlined),
+              onPressed: _openProducts,
+            ),
+            if (widget.services.stock != null)
+              IconButton(
+                key: const Key('open-stock'),
+                tooltip: 'Stock',
+                icon: const Icon(Icons.warehouse_outlined),
+                onPressed: _openStock,
+              ),
+          ],
           MoreMenu(
               services: widget.services,
               session: widget.session,
@@ -780,18 +831,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 _queryFocus.requestFocus();
               }),
           if (widget.session != null) _staffMenu(widget.session!),
-          Row(children: [
-            // Phones have no room for the label; the switch keeps its tooltip.
-            if (MediaQuery.sizeOf(context).width >= 600) const Text('Show profit'),
-            Switch(
-              key: const Key('show-profit'),
-              value: _showProfit,
-              onChanged: (v) => setState(() => _showProfit = v),
-            ),
-          ]),
-          const SizedBox(width: 8),
+          if (!phone) ...[
+            Row(children: [
+              const Text('Show profit'),
+              Switch(
+                key: const Key('show-profit'),
+                value: _showProfit,
+                onChanged: (v) => setState(() => _showProfit = v),
+              ),
+            ]),
+            const SizedBox(width: 8),
+          ],
         ],
       ),
+      // Phones: the screens that sit on the top bar on a till move here.
+      drawer: phone ? _phoneDrawer() : null,
       body: LayoutBuilder(builder: (context, c) {
         final wide = c.maxWidth >= 900;
         final catalogue = _CataloguePane(
@@ -827,6 +881,57 @@ class _RegisterScreenState extends State<RegisterScreen> {
             onPrice: _setPrice,
           ),
         );
+        if (phone) {
+          return ListenableBuilder(
+            listenable: _basket,
+            builder: (_, _) => Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<int>(
+                    key: const Key('phone-tabs'),
+                    showSelectedIcon: false,
+                    segments: [
+                      const ButtonSegment(value: 0, icon: Icon(Icons.grid_view), label: Text('Products')),
+                      ButtonSegment(
+                        value: 1,
+                        icon: const Icon(Icons.shopping_basket_outlined),
+                        label: Text(_basket.isEmpty ? 'Basket' : 'Basket · ${_basket.itemCount}', key: const Key('phone-tab-basket')),
+                      ),
+                    ],
+                    selected: {_phoneTab},
+                    onSelectionChanged: (v) => setState(() => _phoneTab = v.first),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: IndexedStack(index: _phoneTab, children: [
+                  catalogue,
+                  _BasketPane(
+                    basket: _basket,
+                    phone: true,
+                    onPay: _pay,
+                    onQuick: (t) => _pay(quick: t),
+                    onMember: _member,
+                    onPark: _park,
+                    onRecall: _recall,
+                    parkedCount: _parkedCount,
+                    showProfit: _showProfit,
+                    onQuantity: _setQuantity,
+                    onPrice: _setPrice,
+                  ),
+                ]),
+              ),
+              _PhonePayBar(
+                basket: _basket,
+                onPay: _pay,
+                onQuick: (t) => _pay(quick: t),
+                onShowBasket: () => setState(() => _phoneTab = 1),
+              ),
+            ]),
+          );
+        }
         return wide
             ? Row(children: [
                 Expanded(flex: 3, child: catalogue),
@@ -923,7 +1028,7 @@ class _CataloguePane extends StatelessWidget {
                       ),
                     const SizedBox(width: 4),
                   ]),
-            hintText: 'Scan a barcode or type a product name',
+            hintText: MediaQuery.sizeOf(context).width < 600 ? 'Scan or search' : 'Scan a barcode or type a product name',
             hintStyle: TextStyle(color: scheme.onSurfaceVariant.withValues(alpha: 0.55)),
             filled: true,
             fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
@@ -1029,9 +1134,9 @@ class _CataloguePane extends StatelessWidget {
           child: results.isEmpty
               ? const Center(child: Text('No matching products'))
               : GridView.builder(
-                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
                     maxCrossAxisExtent: 230,
-                    mainAxisExtent: 124,
+                    mainAxisExtent: MediaQuery.sizeOf(context).width < 600 ? 100 : 124,
                     crossAxisSpacing: 10,
                     mainAxisSpacing: 10,
                   ),
@@ -1135,8 +1240,12 @@ class _BasketPane extends StatelessWidget {
       required this.onMember,
       required this.onPark,
       required this.onRecall,
-      required this.parkedCount});
+      required this.parkedCount,
+      this.phone = false});
   final Basket basket;
+
+  /// On a phone the total and pay buttons sit in a bar below both tabs.
+  final bool phone;
   final VoidCallback onPay;
   final ValueChanged<Tender> onQuick;
   final VoidCallback onMember;
@@ -1203,7 +1312,7 @@ class _BasketPane extends StatelessWidget {
       ),
       const Divider(height: 1),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        padding: EdgeInsets.fromLTRB(16, phone ? 8 : 12, 16, phone ? 0 : 16),
         child: Column(children: [
           if (showProfit)
             _row(context, 'Cost ${formatCents(basket.costCents)}',
@@ -1214,6 +1323,17 @@ class _BasketPane extends StatelessWidget {
           if (basket.savingCents > 0)
             _row(context, member == null ? 'Offers' : 'Member savings', 'Saving ${formatCents(basket.savingCents)}',
                 color: profitColor),
+          if (phone)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                key: const Key('basket-clear'),
+                onPressed: basket.isEmpty ? null : basket.clear,
+                icon: const Icon(Icons.delete_sweep_outlined),
+                label: const Text('Clear basket'),
+              ),
+            ),
+          if (!phone) ...[
           const SizedBox(height: 4),
           Row(children: [
             Text('Total', style: t.headlineSmall),
@@ -1280,6 +1400,7 @@ class _BasketPane extends StatelessWidget {
               ),
             ),
           ]),
+          ],
         ]),
       ),
     ]);
@@ -1457,6 +1578,85 @@ class _LineTileState extends State<_LineTile> {
             style: profitStyle,
           ),
       ]),
+    );
+  }
+}
+
+
+/// Phone only: the total and the pay buttons, always in reach under both tabs.
+class _PhonePayBar extends StatelessWidget {
+  const _PhonePayBar({required this.basket, required this.onPay, required this.onQuick, required this.onShowBasket});
+  final Basket basket;
+  final VoidCallback onPay;
+  final ValueChanged<Tender> onQuick;
+  final VoidCallback onShowBasket;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final empty = basket.isEmpty;
+    return Material(
+      color: scheme.surfaceContainerLow,
+      elevation: 6,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: empty ? null : onShowBasket,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                    Text(empty ? 'No items yet' : '${basket.itemCount} ${basket.itemCount == 1 ? 'item' : 'items'}',
+                        style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(formatCents(basket.totalCents),
+                          key: const Key('basket-total'), style: t.headlineMedium?.copyWith(fontWeight: FontWeight.w800)),
+                    ),
+                  ]),
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 150,
+                child: FilledButton(
+                  key: const Key('pay'),
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 56)),
+                  onPressed: empty ? null : onPay,
+                  child: const Text('Pay', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  key: const Key('quick-card'),
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+                  onPressed: empty ? null : () => onQuick(Tender.card),
+                  icon: const Icon(Icons.credit_card, size: 18),
+                  label: const Text('Card'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('quick-cash'),
+                  style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44), foregroundColor: const Color(0xFF1F7A3A)),
+                  onPressed: empty ? null : () => onQuick(Tender.cash),
+                  icon: const Icon(Icons.payments_outlined, size: 18),
+                  label: FittedBox(child: Text('Exact ${formatCents(basket.cashTotalCents)}')),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+      ),
     );
   }
 }

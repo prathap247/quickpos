@@ -65,7 +65,7 @@ class StoreInfo {
 /// Shown until the owner fills in the store details on the till.
 const demoStore = StoreInfo(
   name: 'QuickPOS Demo Store',
-  abn: '12 345 678 901',
+  abn: '51 824 753 556',
   address: '1 Example St, Sydney NSW 2000',
   phone: '02 9000 0000',
 );

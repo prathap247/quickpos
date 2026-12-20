@@ -310,8 +310,11 @@ class _PaymentScreenState extends State<PaymentScreen> {
   Widget _payView(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
+    // On a phone the cash box below already shows what to pay.
+    final phone = MediaQuery.sizeOf(context).width < 600;
     final header = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      _figure(context, 'Total', formatCents(widget.totalCents)),
+      if (!phone || _method != Tender.cash || _plan.payments.isNotEmpty)
+        _figure(context, 'Total', formatCents(widget.totalCents)),
       for (final p in _plan.payments)
         _figure(
           context,
@@ -324,13 +327,15 @@ class _PaymentScreenState extends State<PaymentScreen> {
         _figure(context, 'Left to pay', formatCents(_plan.remainingCents),
             style: t.headlineSmall?.copyWith(color: scheme.primary), key: const Key('remaining')),
       const SizedBox(height: 8),
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(children: [
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
           for (final m in _tenders)
             Padding(
-              padding: const EdgeInsets.only(right: 8),
+              padding: const EdgeInsets.only(bottom: 2),
               child: ChoiceChip(
+                visualDensity: phone ? VisualDensity.compact : null,
                 key: Key('method-${m.name}'),
                 label: Text(m.label),
                 selected: _method == m,
@@ -342,7 +347,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                         }),
               ),
             ),
-        ]),
+        ],
       ),
       if (_error != null) ...[
         const SizedBox(height: 8),
@@ -469,15 +474,16 @@ class _PaymentScreenState extends State<PaymentScreen> {
       ]),
     );
 
+    final phone = MediaQuery.sizeOf(context).width < 600;
     Widget section(String label) => Padding(
-          padding: const EdgeInsets.only(bottom: 6, top: 4),
+          padding: EdgeInsets.only(bottom: phone ? 4 : 6, top: phone ? 0 : 4),
           child: Text(label, style: t.labelLarge?.copyWith(letterSpacing: 1.2, color: scheme.onSurfaceVariant)),
         );
     final keypad = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      section('DOLLARS'),
+      if (!phone) section('DOLLARS'),
       Expanded(flex: 2, child: _denominationGrid(dollarKeys, cols: wide ? 4 : 4, round: false)),
       const SizedBox(height: 8),
-      section('CENTS'),
+      if (!phone) section('CENTS'),
       Expanded(child: _denominationGrid(centKeys, cols: 4, round: true)),
       const SizedBox(height: 10),
       Row(children: [
@@ -485,7 +491,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
           flex: 2,
           child: FilledButton(
             key: const Key('exact-cash'),
-            style: FilledButton.styleFrom(minimumSize: const Size(0, 52)),
+            style: FilledButton.styleFrom(minimumSize: Size(0, phone ? 44 : 52)),
             onPressed: _busy ? null : () => _cash(due.dueCents),
             child: FittedBox(child: Text('Exact cash ${formatCents(due.dueCents)}')),
           ),
@@ -495,7 +501,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
           child: OutlinedButton(
             key: const Key('undo-tender'),
             onPressed: _taps.isEmpty || _busy ? null : () => setState(_taps.removeLast),
-            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+            style: OutlinedButton.styleFrom(minimumSize: Size(0, phone ? 44 : 52)),
             child: const Text('Undo'),
           ),
         ),
@@ -504,7 +510,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
           child: OutlinedButton(
             key: const Key('clear-tender'),
             onPressed: _taps.isEmpty || _busy ? null : () => setState(_taps.clear),
-            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+            style: OutlinedButton.styleFrom(minimumSize: Size(0, phone ? 44 : 52)),
             child: const Text('Clear'),
           ),
         ),
@@ -521,6 +527,97 @@ class _PaymentScreenState extends State<PaymentScreen> {
         ]),
       ],
     ]);
+
+    if (MediaQuery.sizeOf(context).width < 600) {
+      // Phone: what is due and the change on top, the keypad in the
+      // middle, and the button to finish always in reach at the bottom.
+      Widget cell(String label, String value, {Color? color, Key? key}) => Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(label, style: t.labelMedium?.copyWith(color: color ?? scheme.onSurfaceVariant)),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(value, key: key, style: t.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: color)),
+              ),
+            ]),
+          );
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: enough ? const Color(0xFFE9F5EC) : scheme.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: enough ? const Color(0xFF9BC9A6) : scheme.outlineVariant),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              cell('To pay', formatCents(due.dueCents), key: const Key('cash-due')),
+              cell('Given', formatCents(_tendered), key: const Key('tendered')),
+              if (partial)
+                cell('Still to pay', formatCents(due.dueCents - _tendered),
+                    color: const Color(0xFF8A3F00), key: const Key('still-to-pay'))
+              else
+                cell('Change', enough ? formatCents(change) : '–', color: enough ? green : null, key: const Key('change')),
+            ]),
+            if (enough && change > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('Give: ${changeBreakdown(change)}',
+                    key: const Key('change-hint'), style: t.bodySmall?.copyWith(color: green)),
+              ),
+            if (due.roundingCents != 0 || _plan.manualRoundOffCents != 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                    '${_plan.manualRoundOffCents != 0 ? 'Rounded off' : 'Cash rounding'} '
+                    '${formatCents(due.roundingCents - _plan.manualRoundOffCents)}',
+                    key: const Key('rounding'),
+                    style: t.bodySmall),
+              ),
+          ]),
+        ),
+        const SizedBox(height: 10),
+        Expanded(child: keypad),
+        const SizedBox(height: 10),
+        FilledButton(
+          key: const Key('complete-sale'),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 56),
+            backgroundColor: enough ? const Color(0xFF1F7A3A) : null,
+          ),
+          onPressed: _tendered == 0 || _busy ? null : () => _cash(_tendered),
+          child: FittedBox(
+            child: Text(
+                _busy
+                    ? 'Saving…'
+                    : partial
+                        ? 'Take ${formatCents(_tendered)} cash'
+                        : _tendered == 0
+                            ? 'Tap the notes and coins given'
+                            : 'Complete sale',
+                style: const TextStyle(fontSize: 18)),
+          ),
+        ),
+        Row(children: [
+          Expanded(
+            child: TextButton.icon(
+              key: const Key('split-card'),
+              onPressed: _busy || enough ? null : _payRestByCard,
+              icon: const Icon(Icons.call_split, size: 18),
+              label: const FittedBox(child: Text('Rest by card')),
+            ),
+          ),
+          Expanded(
+            child: TextButton.icon(
+              key: const Key('round-off'),
+              onPressed: _busy || due.dueCents < 100 ? null : _roundOff,
+              icon: const Icon(Icons.price_change_outlined, size: 18),
+              label: const FittedBox(child: Text('Round off')),
+            ),
+          ),
+        ]),
+      ]);
+    }
 
     return wide
         ? Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -749,7 +846,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
     return LayoutBuilder(builder: (context, c) {
       final rows = (values.length / cols).ceil();
       final w = (c.maxWidth - 10 * (cols - 1)) / cols;
-      final h = ((c.maxHeight - 10 * (rows - 1)) / rows).clamp(36.0, 96.0);
+      final h = ((c.maxHeight - 10 * (rows - 1)) / rows).clamp(32.0, 96.0);
       return Wrap(spacing: 10, runSpacing: 10, children: [
         for (final v in values)
           SizedBox(
@@ -765,11 +862,23 @@ class _PaymentScreenState extends State<PaymentScreen> {
                 padding: EdgeInsets.zero,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(round ? 50 : 12)),
               ),
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                FittedBox(child: Text(denominationLabel(v), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+              child: Stack(fit: StackFit.expand, children: [
+                Center(
+                    child: FittedBox(
+                        child: Text(denominationLabel(v), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)))),
+                // How many of this note or coin were given, in the corner.
                 if (_taps.contains(v))
-                  Text('× ${_taps.where((t) => t == v).length}',
-                      key: Key('tender-count-$v'), style: TextStyle(fontSize: 12, color: scheme.primary)),
+                  Positioned(
+                    top: 3,
+                    right: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(color: scheme.primary, borderRadius: BorderRadius.circular(10)),
+                      child: Text('× ${_taps.where((t) => t == v).length}',
+                          key: Key('tender-count-$v'),
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: scheme.onPrimary)),
+                    ),
+                  ),
               ]),
             ),
           ),

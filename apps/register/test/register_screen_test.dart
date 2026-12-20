@@ -189,6 +189,25 @@ void main() {
     });
   }
 
+  testWidgets('on an iPhone: products and basket tabs, the pay bar always shows', (tester) async {
+    await pump(tester, size: const Size(390, 844));
+    // Phones show a side menu instead of the till's top bar buttons.
+    expect(find.byKey(const Key('open-stock')), findsNothing);
+    expect(find.byTooltip('Open navigation menu'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('search-field')), 'chips');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('product-p-chips-175')));
+    await tester.pumpAndSettle();
+    expect(find.text('Basket · 1'), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('basket-total'))).data, r'$4.95');
+    expect(find.byKey(const Key('pay')).hitTestable(), findsOneWidget);
+    await tester.tap(find.byKey(const Key('phone-tab-basket')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('basket-clear')).hitTestable(), findsOneWidget);
+    expect(find.byKey(const Key('pay')).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   group('checkout speed', () {
     testWidgets('one tap exact cash from the basket, then next customer by itself', (tester) async {
       final sales = MemorySaleRepository();
