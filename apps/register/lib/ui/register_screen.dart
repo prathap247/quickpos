@@ -588,7 +588,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
     _query.clear();
     _search('');
-    if (p.ageRestricted && !_basket.ageVerified && mounted) {
+    // Every 18+ item asks, every time it is tapped or scanned (shop's rule).
+    if (p.ageRestricted && mounted) {
       final ok = await _checkAge(p.name);
       if (ok) {
         // already marked on the basket
@@ -611,7 +612,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (cents == null || cents <= 0) return _queryFocus.requestFocus();
     final line = _basket.addOpenPrice(p, cents);
     if (times > 1) _basket.setQuantity(line.lineId, times);
-    if (p.ageRestricted && !_basket.ageVerified && mounted && !await _checkAge(p.name)) _basket.remove(line.lineId);
+    if (p.ageRestricted && mounted && !await _checkAge(p.name)) _basket.remove(line.lineId);
     _queryFocus.requestFocus();
   }
 

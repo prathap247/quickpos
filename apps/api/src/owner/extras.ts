@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { TillSettings } from '../routes/tills.js';
 import { gstIncluded } from '../core/money.js';
 import { guard, shell } from './backoffice.js';
-import { esc, money, notice, page } from './html.js';
+import { billLabel, esc, money, notice, page } from './html.js';
 
 type Form = Record<string, string | undefined>;
 
@@ -196,11 +196,11 @@ export const extraRoutes =
           <p>This receipt is not here yet. Receipts arrive a few seconds after paying; refresh in a moment.</p></section></main>`, 15));
       if (!m) return missing();
       const s = (await pool.query<{
-        id: string; store_id: string; bill_number: number | null; status: string; total_cents: string; gst_cents: string;
+        id: string; store_id: string; bill_number: number | null; lane: number | null; status: string; total_cents: string; gst_cents: string;
         rounding_cents: string; at: string; store_name: string; abn: string | null; address: string | null; phone: string | null;
         timezone: string; note: string | null; discount_cents: string;
       }>(
-        `SELECT s.id, s.store_id, s.bill_number, s.status, s.total_cents, s.gst_cents, s.rounding_cents, s.note, s.discount_cents,
+        `SELECT s.id, s.store_id, s.bill_number, s.lane, s.status, s.total_cents, s.gst_cents, s.rounding_cents, s.note, s.discount_cents,
                 to_char(s.created_at AT TIME ZONE st.timezone, 'DD Mon YYYY HH24:MI') AS at,
                 st.name AS store_name, st.abn, st.address, st.phone, st.timezone
            FROM sales s JOIN stores st ON st.id = s.store_id
@@ -220,11 +220,11 @@ export const extraRoutes =
       const taxable = lines.rows.filter((l) => !l.gst_free).reduce((a, l) => a + Number(l.unit_price_cents) * l.quantity, 0);
       const row = (a: string, b: string, cls = '') => `<tr class="${cls}"><td>${a}</td><td class="n">${b}</td></tr>`;
       return page(
-        `Receipt ${s.bill_number ?? ''} · ${name}`,
+        `Receipt ${billLabel(s.lane, s.bill_number)} · ${name}`,
         `<main style="max-width:520px;margin:0 auto"><section class="card">
           <h2>${esc(name)}</h2>
           <p class="mute" style="margin-top:-8px">${esc([ts.address ?? s.address, ts.phone ?? s.phone].filter(Boolean).join(' · '))}${abn ? `<br>ABN ${esc(abn)}` : ''}</p>
-          <p><b>${s.status === 'refund' ? 'Refund / adjustment note' : 'Tax invoice'}</b> · Bill ${esc(String(s.bill_number ?? '').padStart(6, '0'))} · ${esc(s.at)}</p>
+          <p><b>${s.status === 'refund' ? 'Refund / adjustment note' : 'Tax invoice'}</b> · Bill ${esc(billLabel(s.lane, s.bill_number))} · ${esc(s.at)}</p>
           <table>
             ${lines.rows.map((l) => row(`${l.quantity !== 1 ? `${esc(l.quantity)} × ` : ''}${esc(l.name)}${l.weight_grams ? ` <span class="mute">${esc((l.weight_grams / 1000).toFixed(3))} kg</span>` : ''}${l.gst_free ? ' <span class="mute">*</span>' : ''}`, money(Number(l.unit_price_cents) * l.quantity))).join('')}
             ${Number(s.discount_cents) ? row('Bill discount (included above)', money(-Number(s.discount_cents))) : ''}

@@ -7,6 +7,7 @@ import '../data/settings_repository.dart';
 import '../domain/scale_barcode.dart';
 import '../domain/store.dart';
 import '../hardware/hardware.dart';
+import '../domain/checkout.dart' show laneSetting;
 import '../services.dart';
 import '../hardware/display_server_stub.dart' if (dart.library.io) '../hardware/display_server_io.dart' as display;
 import 'import_screen.dart' show PickFile;
@@ -49,6 +50,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
   late final _address = TextEditingController(text: _start.address ?? '');
   late final _phone = TextEditingController(text: _start.phone ?? '');
   late final _footer = TextEditingController(text: _start.footer);
+  late final _lane = TextEditingController(text: '${s.checkout.lane}');
   late Uint8List? _logo = _start.logoPng;
   late final PrinterSettings _p = s.networkPrinter?.settings ?? const PrinterSettings();
   late final _host = TextEditingController(text: _p.host ?? '');
@@ -190,8 +192,14 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     });
   }
 
+  bool get _laneOk {
+    final v = int.tryParse(_lane.text.trim());
+    return v != null && v >= 1 && v <= 99;
+  }
+
   Future<void> _save() async {
     if (_name.text.trim().isEmpty) return setState(() => _message = 'Enter the store name');
+    if (!_laneOk) return setState(() => _message = 'The till (lane) number must be 1 to 99');
     setState(() {
       _busy = true;
       _message = null;
@@ -199,6 +207,11 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     try {
       // Save first; the running till only switches once the settings are on disk.
       await s.settings.saveStore(_store);
+      final lane = int.tryParse(_lane.text.trim());
+      if (lane != null && lane >= 1 && lane <= 99) {
+        await s.settings.set(laneSetting, '$lane');
+        s.checkout.lane = lane;
+      }
       await s.settings.set('auto_lock_minutes', '$_lockMinutes');
       await s.settings.set('scale_label', _scale.name);
       await s.settings.set(drawerOnPaySetting, _drawerOnPay ? 'pay' : 'complete');
@@ -280,6 +293,11 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
             field('store-address', _address, 'Address'),
             field('store-phone', _phone, 'Phone', type: TextInputType.phone),
             field('store-footer', _footer, 'Message at the bottom'),
+            field('store-lane', _lane, 'Till (lane) number',
+                type: TextInputType.number,
+                helper: 'Printed before every bill number, like 01-000123. Give each till its own (1 to 99).',
+                error: _laneOk ? null : 'A number from 1 to 99',
+                onChanged: (_) => setState(() {})),
             Row(children: [
               Container(
                 width: 120,

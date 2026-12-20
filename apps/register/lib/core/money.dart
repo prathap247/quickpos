@@ -92,3 +92,15 @@ int? priceForMargin({required int costCents, required int marginBp, required boo
 /// A bill, refund or order number as printed: six digits, in order
 /// (000001, 000002 …), the same on screen, on the receipt and on the owner site.
 String billNo(int n) => n.toString().padLeft(6, '0');
+
+/// A bill with its till (lane) in front, supermarket style: 01-000123.
+/// Each till counts its own bills, so the lane tells two 000123s apart.
+String laneBillNo(int lane, int n) => lane > 0 ? '${lane.toString().padLeft(2, '0')}-${billNo(n)}' : billNo(n);
+
+/// Reads "01-000123", "000123" or "123": the lane (null if not typed) and
+/// the bill number, or null when it is not a bill number.
+(int?, int)? parseBillNo(String text) {
+  final m = RegExp(r'^\s*(?:(\d{1,2})\s*-\s*)?(\d{1,9})\s*$').firstMatch(text);
+  if (m == null) return null;
+  return (m.group(1) == null ? null : int.parse(m.group(1)!), int.parse(m.group(2)!));
+}

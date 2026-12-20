@@ -83,7 +83,7 @@ Future<void> _start() async {
   final services = RegisterServices(
       products: products,
       sales: SqliteSaleRepository(db),
-      checkout: Checkout(registerId: registerId),
+      checkout: Checkout(registerId: registerId)..lane = int.tryParse(await settings.get(laneSetting) ?? '') ?? 1,
       hardware: HardwareKit(printer: printer, drawer: printer, terminal: terminal, display: display),
       staff: staff,
       shifts: SqliteShiftRepository(db),

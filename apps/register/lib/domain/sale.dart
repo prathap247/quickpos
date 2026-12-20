@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../core/money.dart';
 import 'basket.dart';
 
 /// Ways a sale can be paid. Uber Eats and DoorDash orders are paid by the
@@ -200,9 +201,17 @@ class CompletedSale {
     this.receiptKey,
     this.note,
     this.discountCents = 0,
+    this.lane = 0,
   });
 
   final String id;
+
+  /// The till's lane number (1–99), set in Store and printer; 0 on bills
+  /// from before lanes.
+  final int lane;
+
+  /// The bill number as printed: lane and six digits, e.g. 01-000123.
+  String get billLabel => laneBillNo(lane, number);
 
   /// A note on the whole bill, printed on the receipt.
   final String? note;
@@ -263,6 +272,7 @@ class CompletedSale {
         'shiftId': shiftId,
         'status': status.name,
         'number': number,
+        if (lane > 0) 'lane': lane,
         if (originalSaleId != null) 'originalSaleId': originalSaleId,
         if (approvedBy != null) 'approvedBy': approvedBy,
         if (memberId != null) 'memberId': memberId,
@@ -319,6 +329,7 @@ class CompletedSale {
     return CompletedSale(
       id: j['id'] as String,
       number: i(j['number']),
+      lane: i(j['lane']),
       registerId: j['registerId'] as String,
       shiftId: j['shiftId'] as String?,
       status: j['status'] == 'refund' ? SaleStatus.refund : SaleStatus.completed,

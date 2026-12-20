@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
+/** A bill number as the till prints it: lane and six digits, e.g. 01-000123. */
+export function billLabel(lane: number | null | undefined, n: number | null | undefined): string {
+  if (n == null) return '';
+  const six = String(n).padStart(6, '0');
+  return lane ? `${String(lane).padStart(2, '0')}-${six}` : six;
+}
+
 /** Escapes text for HTML bodies and attribute values. */
 export function esc(v: unknown): string {
   return String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);

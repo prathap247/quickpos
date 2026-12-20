@@ -63,7 +63,7 @@ void main() {
     final text = const ReceiptBuilder(demoStore).build(s).lines.join('\n');
     expect(text, contains('TAX INVOICE'));
     expect(text, contains('ABN 51 824 753 556'));
-    expect(text, contains('Bill 000007'));
+    expect(text, contains('Bill 01-000007'));
     expect(text, contains('Milk 2L *'));
     expect(text, contains(RegExp(r'^  2 Cola 1.25L +\$3.52 +\$7.04$', multiLine: true)));
     expect(text, contains('QTY ITEM'));

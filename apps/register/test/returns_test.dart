@@ -107,7 +107,7 @@ void main() {
     final co = Checkout(registerId: 'r');
     final s = sold(co, number: 41);
     final refund = co.refund(ReturnRequest(s)..all(), tender: Tender.cash, number: 42);
-    final lines = ReceiptBuilder(demoStore).build(refund, originalNumber: 41).lines;
+    final lines = ReceiptBuilder(demoStore).build(refund, originalBill: '000041').lines;
     expect(lines, contains(contains('REFUND / ADJUSTMENT NOTE')));
     expect(lines, contains(startsWith('For bill 000041')));
     expect(lines, contains(matches(r'^REFUND TOTAL +-\$10\.54$')));
