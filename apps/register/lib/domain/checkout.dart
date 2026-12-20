@@ -11,12 +11,18 @@ import 'sale.dart';
 
 /// Turns the basket into a completed cash sale. Ids are UUID v7, made on
 /// the register, so the API can safely ignore a sale it already has.
+/// Settings key for this till's lane number.
+const laneSetting = 'till_lane';
+
 class Checkout {
   Checkout({required this.registerId, String Function()? newId, DateTime Function()? clock})
       : _newId = newId ?? const Uuid().v7,
         _clock = clock ?? DateTime.now;
 
   final String registerId;
+
+  /// This till's lane number, printed with every bill (01-000123).
+  int lane = 1;
   final String Function() _newId;
   final DateTime Function() _clock;
 
@@ -53,6 +59,7 @@ class Checkout {
     return CompletedSale(
       id: saleId,
       number: number,
+      lane: lane,
       registerId: registerId,
       shiftId: shiftId,
       createdAt: now,
@@ -112,6 +119,7 @@ class Checkout {
     return CompletedSale(
       id: saleId,
       number: number,
+      lane: lane,
       registerId: registerId,
       shiftId: shiftId,
       createdAt: _clock(),
@@ -152,6 +160,7 @@ class Checkout {
     return CompletedSale(
       id: saleId,
       number: number,
+      lane: lane,
       registerId: registerId,
       shiftId: shiftId,
       createdAt: _clock(),

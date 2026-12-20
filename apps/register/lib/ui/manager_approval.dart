@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/staff_repository.dart';
@@ -31,7 +32,19 @@ class _ApprovalDialogState extends State<_ApprovalDialog> {
     super.dispose();
   }
 
+  bool _checking = false;
+
   Future<void> _check() async {
+    if (_checking) return;
+    _checking = true;
+    try {
+      await _checkPin();
+    } finally {
+      _checking = false;
+    }
+  }
+
+  Future<void> _checkPin() async {
     final s = await widget.repo.byPin(_pin.text.trim());
     if (!mounted) return;
     if (s == null) {
@@ -58,8 +71,13 @@ class _ApprovalDialogState extends State<_ApprovalDialog> {
               autofocus: true,
               obscureText: true,
               keyboardType: TextInputType.number,
-              maxLength: 6,
+              maxLength: pinLength,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
               decoration: InputDecoration(labelText: 'Manager PIN', errorText: _error),
+              // PINs are 4 digits: the fourth one checks it, no Enter needed.
+              onChanged: (v) {
+                if (v.length == pinLength) _check();
+              },
               onSubmitted: (_) => _check(),
             ),
           ]),

@@ -19,12 +19,12 @@ class SqliteSaleRepository implements SaleRepository {
           '''INSERT OR IGNORE INTO sales (id, status, total_cents, gst_cents,
                rounding_cents, created_at, number, register_id, shift_id,
                original_sale_id, approved_by, member_id, member_name, age_verified,
-               age_check, receipt_key, note, discount_cents, staff_name)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+               age_check, receipt_key, note, discount_cents, staff_name, lane)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
           [sale.id, sale.status.name, sale.totalCents, sale.gstCents, sale.roundingCents, created,
             sale.number, sale.registerId, sale.shiftId, sale.originalSaleId, sale.approvedBy,
             sale.memberId, sale.memberName, sale.ageVerified ? 1 : 0, sale.ageCheck, sale.receiptKey,
-            sale.note, sale.discountCents, sale.staffName],
+            sale.note, sale.discountCents, sale.staffName, sale.lane],
         );
         if (inserted == 0) return; // already saved
         final b = txn.batch();
@@ -149,6 +149,7 @@ class SqliteSaleRepository implements SaleRepository {
       note: r['note'] as String?,
       discountCents: r['discount_cents'] as int? ?? 0,
       staffName: r['staff_name'] as String?,
+      lane: r['lane'] as int? ?? 0,
       number: (r['number'] as int?) ?? 0,
       registerId: (r['register_id'] as String?) ?? '',
       shiftId: r['shift_id'] as String?,

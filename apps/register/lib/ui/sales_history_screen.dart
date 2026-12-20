@@ -64,15 +64,19 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   }
 
   Future<void> _lookOtherTills() async {
-    final n = int.tryParse(_search.text.trim());
+    final typed = parseBillNo(_search.text);
     final sync = widget.services.sync;
-    if (n == null || sync == null || _looking) return;
+    if (typed == null || sync == null || _looking) return;
+    final (lane, n) = typed;
     setState(() => _looking = true);
     try {
       final mine = widget.services.registerId;
       final found = await sync.lookupBills(n, registerId: mine);
       if (!mounted) return;
-      setState(() => _other = [for (final b in found ?? const <RemoteBill>[]) if (b.sale.registerId != mine) b]);
+      setState(() => _other = [
+            for (final b in found ?? const <RemoteBill>[])
+              if (b.sale.registerId != mine && (lane == null || b.sale.lane == 0 || b.sale.lane == lane)) b
+          ]);
       if (found == null) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('This till is not connected to the server, so other tills cannot be searched.')));
@@ -103,12 +107,14 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     _other = null;
     final seq = ++_seq;
     final repo = widget.services.sales;
-    final n = int.tryParse(_search.text.trim());
+    final typed = parseBillNo(_search.text);
     List<CompletedSale> r;
     try {
-      if (n != null) {
+      if (typed != null) {
+        final (lane, n) = typed;
         r = [
-          for (final s in await repo.recent(limit: 20, number: n)) ?(await repo.byId(s.id)),
+          for (final s in await repo.recent(limit: 20, number: n))
+            if (await repo.byId(s.id) case final full? when lane == null || full.lane == 0 || full.lane == lane) full,
         ];
       } else {
         final (from, to) = _span;
@@ -150,8 +156,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   Future<void> _reprint(CompletedSale s) async {
     final svc = widget.services;
     final original = s.originalSaleId == null ? null : await svc.sales.byId(s.originalSaleId!);
-    final ok = await svc.hardware.tryPrint(svc.receipts.build(s, originalNumber: original?.number, copy: true));
-    if (mounted) tellCashier(ok ? 'Copy of ${s.isRefund ? 'refund' : 'bill'} ${s.number} printed' : printerProblem, context: context, error: !ok);
+    final ok = await svc.hardware.tryPrint(svc.receipts.build(s, originalBill: original?.billLabel, copy: true));
+    if (mounted) tellCashier(ok ? 'Copy of ${s.isRefund ? 'refund' : 'bill'} ${s.billLabel} printed' : printerProblem, context: context, error: !ok);
   }
 
   String _payLabel(CompletedSale s) => {for (final p in s.payments) if (!p.cashOut) p.label}.join(' + ');
@@ -213,7 +219,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final shown = _shown;
-    final searching = int.tryParse(_search.text.trim()) != null;
+    final searching = parseBillNo(_search.text) != null;
     final total = shown.fold(0, (a, s) => a + s.totalCents);
     return Scaffold(
       appBar: AppBar(title: const Text('Bills')),
@@ -250,7 +256,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     ListTile(
                       key: Key('sale-${s.number}'),
                       leading: Icon(s.isRefund ? Icons.undo : s.isAccountPayment ? Icons.schedule : Icons.receipt_long_outlined),
-                      title: Text('${s.isRefund ? 'Refund' : s.isAccountPayment ? 'Pay later payment' : 'Bill'} ${s.number}'),
+                      title: Text('${s.isRefund ? 'Refund' : s.isAccountPayment ? 'Pay later payment' : 'Bill'} ${s.billLabel}'),
                       subtitle: Text([
                         _when(s.createdAt),
                         _payLabel(s),
@@ -298,7 +304,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                         ListTile(
                           key: Key('other-sale-${b.sale.id}'),
                           leading: const Icon(Icons.point_of_sale_outlined),
-                          title: Text('Bill ${b.sale.number} · ${b.tillName ?? 'another till'}'),
+                          title: Text('Bill ${b.sale.billLabel} · ${b.tillName ?? 'another till'}'),
                           subtitle: Text([_when(b.sale.createdAt), if (b.sale.staffName != null) 'served by ${b.sale.staffName}'].join(' · ')),
                           trailing: Text(formatCents(b.sale.totalCents), style: t.titleMedium),
                           onTap: () => Navigator.of(context).push(MaterialPageRoute(
@@ -330,7 +336,7 @@ class SaleDetailScreen extends StatefulWidget {
 
 class _SaleDetailScreenState extends State<SaleDetailScreen> {
   CompletedSale? _sale;
-  int? _originalNumber;
+  String? _originalBill;
   Map<String, int> _returned = const {};
 
   @override
@@ -362,14 +368,14 @@ class _SaleDetailScreenState extends State<SaleDetailScreen> {
     if (mounted) {
       setState(() {
         _sale = s;
-        _originalNumber = original?.number;
+        _originalBill = original?.billLabel;
         _returned = returned;
       });
     }
   }
 
   Future<void> _reprint() async {
-    final doc = widget.services.receipts.build(_sale!, originalNumber: _originalNumber, copy: true);
+    final doc = widget.services.receipts.build(_sale!, originalBill: _originalBill, copy: true);
     final ok = await widget.services.hardware.tryPrint(doc);
     if (mounted) tellCashier(ok ? 'Receipt copy printed' : printerProblem, context: context, error: !ok);
   }
@@ -379,10 +385,10 @@ class _SaleDetailScreenState extends State<SaleDetailScreen> {
     final s = _sale;
     if (s == null) return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
     final canReturn = !s.isRefund && ReturnRequest(s, alreadyReturned: _returned).anyReturnable;
-    final receipt = widget.services.receipts.build(s, originalNumber: _originalNumber);
+    final receipt = widget.services.receipts.build(s, originalBill: _originalBill);
     final returnedAny = _returned.values.any((q) => q > 0);
     return Scaffold(
-      appBar: AppBar(title: Text('${s.isRefund ? 'Refund' : 'Bill'} ${s.number}')),
+      appBar: AppBar(title: Text('${s.isRefund ? 'Refund' : 'Bill'} ${s.billLabel}')),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(

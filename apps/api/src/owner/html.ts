@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
+/** A bill number as the till prints it: lane and six digits, e.g. 01-000123. */
+export function billLabel(lane: number | null | undefined, n: number | null | undefined): string {
+  if (n == null) return '';
+  const six = String(n).padStart(6, '0');
+  return lane ? `${String(lane).padStart(2, '0')}-${six}` : six;
+}
+
 /** Escapes text for HTML bodies and attribute values. */
 export function esc(v: unknown): string {
   return String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -34,6 +41,7 @@ nav a{color:inherit;font-weight:500;padding:9px 12px;border-radius:10px;transiti
 nav a:hover{text-decoration:none;color:#fff;background:rgba(255,255,255,.07)}
 header nav a[aria-current]{color:#fff;background:rgba(200,162,74,.16);box-shadow:inset 3px 0 0 var(--gold)}
 header form{display:flex;gap:6px;align-items:center}
+.searchbar{display:flex;gap:8px;align-items:center;margin:0 0 16px}.searchbar input{flex:1;font-size:16px;padding:12px 14px}
 header input{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.14);color:#fff;min-width:0}header input::placeholder{color:#93a1b5}
 header input:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(200,162,74,.25)}header input[type=date]{color-scheme:dark}
 header a.btn,header button.ghost{background:transparent;color:#dbe3ee;border-color:rgba(255,255,255,.18);box-shadow:none}

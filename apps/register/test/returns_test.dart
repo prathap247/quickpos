@@ -107,7 +107,7 @@ void main() {
     final co = Checkout(registerId: 'r');
     final s = sold(co, number: 41);
     final refund = co.refund(ReturnRequest(s)..all(), tender: Tender.cash, number: 42);
-    final lines = ReceiptBuilder(demoStore).build(refund, originalNumber: 41).lines;
+    final lines = ReceiptBuilder(demoStore).build(refund, originalBill: '000041').lines;
     expect(lines, contains(contains('REFUND / ADJUSTMENT NOTE')));
     expect(lines, contains(startsWith('For bill 000041')));
     expect(lines, contains(matches(r'^REFUND TOTAL +-\$10\.54$')));
@@ -186,10 +186,10 @@ void main() {
 
       // A cashier's PIN does not approve.
       await tester.enterText(find.byKey(const Key('manager-pin')), '1111');
-      await tap(tester, 'manager-approve');
+      await tester.pumpAndSettle(); // the fourth digit checks the PIN
       expect(find.text('Sam is not a manager'), findsOneWidget);
       await tester.enterText(find.byKey(const Key('manager-pin')), '2222');
-      await tap(tester, 'manager-approve');
+      await tester.pumpAndSettle(); // the fourth digit checks the PIN
       expect(find.text(r'Give the customer $3.50 cash.'), findsOneWidget);
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();

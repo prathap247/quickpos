@@ -958,7 +958,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        Text('Bill ${sale.number.toString().padLeft(6, '0')} paid', key: const Key('done-title'), textAlign: TextAlign.center,
+        Text('Bill ${sale.billLabel} paid', key: const Key('done-title'), textAlign: TextAlign.center,
             style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
         const SizedBox(height: 16),
         if (hasCash) ...[

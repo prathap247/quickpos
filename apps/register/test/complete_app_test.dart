@@ -327,9 +327,10 @@ void main() {
       expect(find.byKey(const Key('line-p-beer-6pk')), findsNothing);
       await tap(tester, 'product-p-wine-red');
       await tap(tester, 'age-ok');
-      // Checked once per sale.
+      // Asked again for every 18+ item tapped, even on the same bill.
       await tap(tester, 'product-p-beer-6pk');
-      expect(find.text('Check ID: 18+ only'), findsNothing);
+      expect(find.text('Check ID: 18+ only'), findsOneWidget);
+      await tap(tester, 'age-ok');
       expect(find.byKey(const Key('line-p-beer-6pk')), findsOneWidget);
     });
 

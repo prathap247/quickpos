@@ -200,7 +200,7 @@ void main() {
       expect(find.textContaining('Do not take the money again'), findsOneWidget);
       expect(repo.sales, isEmpty);
       await tap(tester, 'retry-save');
-      expect(find.text('Bill 000001 paid'), findsOneWidget);
+      expect(find.text('Bill 01-000001 paid'), findsOneWidget);
       expect(repo.sales, hasLength(1));
     });
 

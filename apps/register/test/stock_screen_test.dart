@@ -93,10 +93,10 @@ void main() {
     // Adjust asks for a manager PIN; a wrong one is refused.
     await tap(tester, 'stock-mode-adjust');
     await tester.enterText(find.byKey(const Key('manager-pin')), '1111');
-    await tap(tester, 'manager-approve');
+    await tester.pumpAndSettle(); // the fourth digit checks the PIN
     expect(find.text('Sam is not a manager'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('manager-pin')), '2222');
-    await tap(tester, 'manager-approve');
+    await tester.pumpAndSettle(); // the fourth digit checks the PIN
 
     await tap(tester, 'stock-row-$cola');
     await tap(tester, 'adjust-Expired');

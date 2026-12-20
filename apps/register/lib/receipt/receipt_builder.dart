@@ -11,9 +11,9 @@ class ReceiptBuilder {
   final StoreInfo store;
   final int width;
 
-  /// [originalNumber]: for a refund, the receipt number of the sale the
+  /// [originalBill]: for a refund, the receipt number of the sale the
   /// goods came from.
-  ReceiptDocument build(CompletedSale sale, {int? originalNumber, bool copy = false}) {
+  ReceiptDocument build(CompletedSale sale, {String? originalBill, bool copy = false}) {
     final out = <String>[];
     void center(String s) {
       final pad = ((width - s.length) / 2).floor().clamp(0, width);
@@ -34,8 +34,8 @@ class ReceiptBuilder {
     out.add('');
     if (copy) center('*** COPY ***');
     center(sale.isRefund ? 'REFUND / ADJUSTMENT NOTE' : sale.isAccountPayment ? 'RECEIPT' : 'TAX INVOICE');
-    lr('${sale.isRefund ? 'Refund' : 'Bill'} ${sale.number.toString().padLeft(6, '0')}', _date(sale.createdAt));
-    if (originalNumber != null) lr('For bill ${originalNumber.toString().padLeft(6, '0')}', '');
+    lr('${sale.isRefund ? 'Refund' : 'Bill'} ${sale.billLabel}', _date(sale.createdAt));
+    if (originalBill != null) lr('For bill $originalBill', '');
     out.add(rule);
 
     if (sale.memberName != null) {

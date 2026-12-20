@@ -4,6 +4,7 @@
   "shiftId": null,
   "status": "completed",
   "number": 7,
+  "lane": 1,
   "staffId": "st-1",
   "staffName": "Sam",
   "startedAt": "2026-12-12T09:29:15.000+11:00",

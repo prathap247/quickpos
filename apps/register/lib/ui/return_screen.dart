@@ -87,7 +87,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
       approvedBy = await approveByManager(context,
           repo: svc.staff!,
           current: widget.session?.staff,
-          action: 'Refund ${formatCents(amount)} (${_methodLabel(_method)}) for sale ${widget.sale.number}.');
+          action: 'Refund ${formatCents(amount)} (${_methodLabel(_method)}) for bill ${widget.sale.billLabel}.');
       if (approvedBy == null || !mounted) return;
     }
 
@@ -122,7 +122,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
       );
       await svc.sales.save(refund);
       svc.sync?.nudge();
-      final doc = svc.receipts.build(refund, originalNumber: widget.sale.number);
+      final doc = svc.receipts.build(refund, originalBill: widget.sale.billLabel);
       // Drawer and printer faults are reported, never undo the saved refund.
       if (_method == Tender.cash && !await svc.hardware.tryOpenDrawer() && mounted) tellCashier(drawerProblem, context: context);
       if (!await svc.hardware.tryPrint(doc) && mounted) tellCashier(printerProblem, context: context);
@@ -130,7 +130,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
       await showDialog<void>(
         context: context,
         builder: (c) => AlertDialog(
-          title: Text('Refund ${refund.number} done'),
+          title: Text('Refund ${refund.billLabel} done'),
           content: Text(
             switch (_method) {
               Tender.cash => 'Give the customer ${formatCents(amount)} cash.',
@@ -162,7 +162,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
     final lines = widget.sale.lines;
     return Scaffold(
       appBar: AppBar(
-        title: Text('Return from sale ${widget.sale.number}'),
+        title: Text('Return from bill ${widget.sale.billLabel}'),
         actions: [
           TextButton(
             key: const Key('return-all'),

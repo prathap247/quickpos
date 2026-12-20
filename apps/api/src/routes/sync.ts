@@ -53,6 +53,7 @@ export const SaleInput = z
   status: z.enum(['completed', 'voided', 'refund']),
   /** The bill number printed on the receipt, counting up per till. */
   number: int.min(0).max(2_000_000_000).nullish(),
+  lane: int.min(0).max(99).nullish(),
   createdAt: z.iso.datetime({ offset: true }),
   // 5c cash rounding (±2c) plus a manual round-off of up to 95c in the customer's favour.
   roundingCents: int.min(-99).max(2).default(0),
@@ -163,12 +164,12 @@ export const syncRoutes =
           const ins = await client.query(
             `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at,
                                 original_sale_id, approved_by, member_id, age_verified, bill_number,
-                                staff_id, staff_name, started_at, device_id, age_check, receipt_key, note, discount_cents)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (id) DO NOTHING`,
+                                staff_id, staff_name, started_at, device_id, age_check, receipt_key, note, discount_cents, lane)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) ON CONFLICT (id) DO NOTHING`,
             [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt,
              s.originalSaleId ?? null, s.approvedBy ?? null, s.memberId ?? null, s.ageVerified, s.number ?? null,
              s.staffId ?? null, s.staffName ?? null, s.startedAt ?? null, req.deviceId || null,
-             s.ageVerified ? (s.ageCheck ?? null) : null, s.receiptKey ?? null, s.note || null, s.discountCents],
+             s.ageVerified ? (s.ageCheck ?? null) : null, s.receiptKey ?? null, s.note || null, s.discountCents, s.lane || null],
           );
           if (ins.rowCount === 0) {
             duplicates.push(s.id);
@@ -239,7 +240,7 @@ export const syncRoutes =
       if (!q.success) return reply.code(400).send({ error: 'number is required' });
       const r = await pool.query<{ sale: Record<string, unknown> }>(
         `SELECT json_build_object(
-            'id', s.id, 'registerId', s.register_id, 'shiftId', s.shift_id, 'status', s.status, 'number', s.bill_number,
+            'id', s.id, 'registerId', s.register_id, 'shiftId', s.shift_id, 'status', s.status, 'number', s.bill_number, 'lane', s.lane,
             'memberId', s.member_id, 'ageVerified', s.age_verified, 'ageCheck', s.age_check, 'staffName', s.staff_name,
             'createdAt', to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             'roundingCents', s.rounding_cents, 'totalCents', s.total_cents, 'gstCents', s.gst_cents,
