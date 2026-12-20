@@ -32,6 +32,10 @@ class _SettlementScreenState extends State<SettlementScreen> {
   int _floats = 0;
   int _done = 0;
   CashCount _counted = const CashCount();
+
+  /// Type the cash total (the default), or count notes and coins.
+  bool _countCoins = false;
+  final _cash = TextEditingController();
   final _card = TextEditingController();
   final _note = TextEditingController();
   ReceiptDocument? _report;
@@ -45,6 +49,7 @@ class _SettlementScreenState extends State<SettlementScreen> {
 
   @override
   void dispose() {
+    _cash.dispose();
     _card.dispose();
     _note.dispose();
     super.dispose();
@@ -71,12 +76,19 @@ class _SettlementScreenState extends State<SettlementScreen> {
         to: _to,
         totals: _totals!,
         floatCents: _floats,
-        counted: _counted,
+        counted: _countCoins ? _counted : _typedCash,
         cardTerminalCents: parseDollars(_card.text),
         staffName: widget.staffName,
         note: _note.text.trim().isEmpty ? null : _note.text.trim(),
         createdAt: s.clock(),
       );
+
+  /// A typed cash total, kept as that many 1c "coins" so it adds up the
+  /// same way as a count.
+  CashCount get _typedCash {
+    final c = parseDollars(_cash.text.trim());
+    return c == null || c <= 0 ? const CashCount() : CashCount({1: c});
+  }
 
   Future<void> _save() async {
     setState(() => _busy = true);
@@ -120,6 +132,24 @@ class _SettlementScreenState extends State<SettlementScreen> {
     );
   }
 
+  Widget _expected(TextTheme t, String label, int cents, IconData icon, String key) => Card.filled(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(icon, size: 18),
+              const SizedBox(width: 6),
+              Flexible(child: Text(label, style: t.labelLarge)),
+            ]),
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(formatCents(cents), key: Key(key), style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            ),
+          ]),
+        ),
+      );
+
   Widget _reportView() => ListView(padding: const EdgeInsets.all(16), children: [
         Text('Day settled and sent to the owner page.', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 12),
@@ -154,6 +184,13 @@ class _SettlementScreenState extends State<SettlementScreen> {
                 'Settling again saves a new report with the totals so far.'),
           ),
         ),
+      // What should be there, at a glance, before anything is counted.
+      Row(children: [
+        Expanded(child: _expected(t, 'Cash drawer expected', st.expectedCashCents, Icons.point_of_sale, 'settle-cash-expected')),
+        const SizedBox(width: 12),
+        Expanded(child: _expected(t, 'Card expected', st.cardSystemCents, Icons.credit_card, 'settle-card-expected')),
+      ]),
+      const SizedBox(height: 16),
       Text('Takings today', style: t.titleMedium),
       row('Sales (${totals.saleCount})', totals.salesCents),
       if (totals.refundCount > 0) row('Refunds (${totals.refundCount})', -totals.refundCents),
@@ -166,24 +203,42 @@ class _SettlementScreenState extends State<SettlementScreen> {
       row('Cash taken', st.cashTakenCents),
       row('Expected in drawer', st.expectedCashCents, key: const Key('settle-expected'), bold: true),
       const SizedBox(height: 8),
-      SizedBox(height: 360, child: CashCountEditor(onChanged: (c) => setState(() => _counted = c))),
-      row('Counted', _counted.totalCents, bold: true),
+      SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(value: false, label: Text('Type the amount', key: Key('settle-cash-mode-type'))),
+          ButtonSegment(value: true, label: Text('Count notes and coins', key: Key('settle-cash-mode-count'))),
+        ],
+        selected: {_countCoins},
+        onSelectionChanged: (v) => setState(() => _countCoins = v.first),
+      ),
+      const SizedBox(height: 8),
+      if (_countCoins)
+        SizedBox(height: 360, child: CashCountEditor(onChanged: (c) => setState(() => _counted = c)))
+      else
+        TextField(
+          key: const Key('settle-cash'),
+          controller: _cash,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(labelText: 'Cash settled (counted in the drawer)', prefixText: r'$'),
+          onChanged: (_) => setState(() {}),
+        ),
+      row('Counted', st.counted.totalCents, bold: true),
       row(varLabel(st.cashVarianceCents), st.cashVarianceCents,
           key: const Key('settle-cash-variance'), color: varColor(st.cashVarianceCents), bold: true),
       const SizedBox(height: 16),
       Text('Card machine', style: t.titleMedium),
-      row('Card total in QuickPOS', st.cardSystemCents),
+      row('Card expected (QuickPOS)', st.cardSystemCents),
       const SizedBox(height: 8),
       TextField(
         key: const Key('settle-card'),
         controller: _card,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: const InputDecoration(
-            labelText: 'Total on the card machine settlement slip', prefixText: r'$'),
+            labelText: 'Card settled (total on the card machine slip)', prefixText: r'$'),
         onChanged: (_) => setState(() {}),
       ),
       if (st.cardVarianceCents != null)
-        row(st.cardVarianceCents == 0 ? 'Matches' : 'Difference', st.cardVarianceCents!,
+        row(st.cardVarianceCents == 0 ? 'Matches' : st.cardVarianceCents! > 0 ? 'Over' : 'Short', st.cardVarianceCents!,
             key: const Key('settle-card-variance'), color: varColor(st.cardVarianceCents!), bold: true),
       if (totals.manualCardCount > 0)
         Text('${totals.manualCardCount} card payment(s) were confirmed by hand. Check them against the machine slips.',

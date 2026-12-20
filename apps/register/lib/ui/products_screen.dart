@@ -144,44 +144,102 @@ class _ProductsScreenState extends State<ProductsScreen> {
           ),
         ),
         Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.only(bottom: 88),
-            itemCount: _items.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (_, i) {
-              final p = _items[i];
-              final m = marginBasisPoints(priceCents: p.priceCents, costCents: p.costCents, gstFree: p.gstFree);
-              return ListTile(
-                key: Key('product-row-${p.id}'),
-                onTap: () => _edit(p),
-                title: Text(p.name),
-                subtitle: Text([
-                  if (p.barcodes.isNotEmpty) p.barcodes.first else 'No barcode',
-                  if (p.category != null) p.category!,
-                  'Cost ${formatCents(p.costCents)}',
-                  if (widget.services.stock != null) '${_onHand[p.id] ?? 0} on hand',
-                  if (p.gstFree) 'GST-free',
-                ].join(' · ')),
-                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(formatCents(p.priceCents), style: Theme.of(context).textTheme.titleMedium),
-                      Text(formatBasisPoints(m),
-                          style: TextStyle(color: (m ?? 0) < 0 ? lossColor : profitColor)),
-                    ],
-                  ),
-                  IconButton(
-                    key: Key('quick-edit-${p.id}'),
-                    tooltip: 'Quick edit',
-                    icon: const Icon(Icons.edit_note),
-                    onPressed: () => _quickEdit(p),
-                  ),
-                ]),
-              );
-            },
-          ),
+          child: LayoutBuilder(builder: (context, c) {
+            final table = c.maxWidth >= 700;
+            final stock = widget.services.stock != null;
+            final t = Theme.of(context).textTheme;
+            Widget cell(int flex, Widget w, {bool right = false}) => Expanded(
+                flex: flex, child: Align(alignment: right ? Alignment.centerRight : Alignment.centerLeft, child: w));
+            Widget head(int flex, String text, {bool right = false}) =>
+                cell(flex, Text(text, style: t.labelLarge?.copyWith(fontWeight: FontWeight.w700)), right: right);
+            return Column(children: [
+              if (table)
+                Container(
+                  key: const Key('products-header'),
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+                  child: Row(children: [
+                    head(5, 'Name / barcode'),
+                    head(3, 'Category'),
+                    head(2, 'Cost', right: true),
+                    if (stock) head(2, 'On hand', right: true),
+                    head(2, 'Price', right: true),
+                    head(2, 'Margin', right: true),
+                    const SizedBox(width: 48),
+                  ]),
+                ),
+              Expanded(
+                child: ListView.separated(
+                  padding: const EdgeInsets.only(bottom: 88),
+                  itemCount: _items.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (_, i) {
+                    final p = _items[i];
+                    final m = marginBasisPoints(priceCents: p.priceCents, costCents: p.costCents, gstFree: p.gstFree);
+                    final marginStyle = TextStyle(color: (m ?? 0) < 0 ? lossColor : profitColor, fontWeight: FontWeight.w600);
+                    final name = Text(p.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5));
+                    final edit = IconButton(
+                      key: Key('quick-edit-${p.id}'),
+                      tooltip: 'Quick edit',
+                      icon: const Icon(Icons.edit_note),
+                      onPressed: () => _quickEdit(p),
+                    );
+                    final onHand = _onHand[p.id] ?? 0;
+                    // Weighed stock is kept in grams.
+                    final onHandText = p.soldByWeight ? '${(onHand / 1000).toStringAsFixed(onHand % 1000 == 0 ? 0 : 1)} kg' : '$onHand';
+                    if (table) {
+                      return InkWell(
+                        key: Key('product-row-${p.id}'),
+                        onTap: () => _edit(p),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                          child: Row(children: [
+                            cell(
+                                5,
+                                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  name,
+                                  Text([if (p.barcodes.isNotEmpty) p.barcodes.first else 'No barcode', if (p.gstFree) 'GST-free'].join(' · '),
+                                      style: t.bodySmall),
+                                ])),
+                            cell(3, Text(p.category ?? '—')),
+                            cell(2, Text(formatCents(p.costCents)), right: true),
+                            if (stock)
+                              cell(2, Text(onHandText, style: TextStyle(color: onHand <= 0 ? lossColor : null)), right: true),
+                            cell(2, Text(formatCents(p.priceCents), style: t.titleMedium), right: true),
+                            cell(2, Text(formatBasisPoints(m), style: marginStyle), right: true),
+                            edit,
+                          ]),
+                        ),
+                      );
+                    }
+                    return ListTile(
+                      key: Key('product-row-${p.id}'),
+                      onTap: () => _edit(p),
+                      title: name,
+                      subtitle: Text([
+                        if (p.barcodes.isNotEmpty) p.barcodes.first else 'No barcode',
+                        if (p.category != null) p.category!,
+                        'Cost ${formatCents(p.costCents)}',
+                        if (stock) '$onHandText on hand',
+                        if (p.gstFree) 'GST-free',
+                      ].join(' · ')),
+                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(formatCents(p.priceCents), style: t.titleMedium),
+                            Text(formatBasisPoints(m), style: marginStyle),
+                          ],
+                        ),
+                        edit,
+                      ]),
+                    );
+                  },
+                ),
+              ),
+            ]);
+          }),
         ),
       ]),
     );

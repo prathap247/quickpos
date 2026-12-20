@@ -356,6 +356,44 @@ void main() {
       expect(sale.lines.single.priceNote, isNull);
     });
 
+    testWidgets('a mix and match multi-buy with two steps, made on the till', (tester) async {
+      final svc = await pump(tester);
+      await tester.pumpWidget(MaterialApp(home: OffersScreen(services: svc)));
+      await tester.pumpAndSettle();
+      await tap(tester, 'deal-add');
+      await tester.enterText(find.byKey(const Key('deal-search')), 'water');
+      await tester.pumpAndSettle();
+      await tap(tester, 'deal-pick-p-water-600');
+      await tester.enterText(find.byKey(const Key('deal-search')), '9300675024235');
+      await tester.pumpAndSettle();
+      await tap(tester, 'deal-add-all');
+      expect(find.byKey(const Key('deal-chosen-p-cola-1-25')), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('deal-qty-0')), '2');
+      await tester.enterText(find.byKey(const Key('deal-price-0')), '5');
+      await tap(tester, 'deal-add-tier');
+      await tester.enterText(find.byKey(const Key('deal-qty-1')), '4');
+      await tester.enterText(find.byKey(const Key('deal-price-1')), '9');
+      await tester.pumpAndSettle();
+      await tap(tester, 'deal-save');
+      final offers = await svc.offers.all();
+      offers.sort((a, b) => a.buyQuantity.compareTo(b.buyQuantity));
+      expect([for (final o in offers) (o.buyQuantity, o.priceCents, o.label, o.productIds.join(','))], [
+        (2, 500, r'2 for $5.00', 'p-water-600,p-cola-1-25'),
+        (4, 900, r'4 for $9.00', 'p-water-600,p-cola-1-25'),
+      ]);
+      expect(find.text('Any 4 of 2 products'), findsOneWidget);
+
+      // Seven mixed bottles: one set of four, one of two, one at shelf price.
+      final b = Basket(clock: svc.clock, pricer: Pricer(offers));
+      for (var i = 0; i < 4; i++) {
+        b.add(demo('p-cola-1-25'));
+      }
+      for (var i = 0; i < 3; i++) {
+        b.add(demo('p-water-600'));
+      }
+      expect(b.totalCents, 900 + 500 + 250);
+    });
+
     testWidgets('an offer can run on picked dates and print its name', (tester) async {
       final svc = await pump(tester);
       await tester.pumpWidget(MaterialApp(home: OffersScreen(services: svc)));
@@ -388,7 +426,18 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: SettlementScreen(services: svc, staffName: 'Alex')));
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(find.byKey(const Key('settle-expected'))).data, r'$103.50');
+      expect(tester.widget<Text>(find.byKey(const Key('settle-cash-expected'))).data, r'$103.50');
+      expect(tester.widget<Text>(find.byKey(const Key('settle-card-expected'))).data, r'$0.00');
+      // Typed by default: a typed total works out the difference.
+      await tester.enterText(find.byKey(const Key('settle-cash')), '103.50');
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('settle-cash-variance'))).data, r'$0.00');
+      await tap(tester, 'settle-cash-mode-count');
+      await tester.ensureVisible(find.byKey(const Key('count-2000')));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('count-2000')), '5');
+      await tester.ensureVisible(find.byKey(const Key('settle-card')));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('settle-card')), '0');
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(find.byKey(const Key('settle-cash-variance'))).data, r'-$3.50');

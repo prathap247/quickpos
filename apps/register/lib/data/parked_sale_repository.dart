@@ -19,10 +19,12 @@ class ParkedSale {
     this.ageVerified = false,
     this.note,
     this.discount,
+    this.roundOffCents = 0,
   });
 
   final String? note;
   final BillDiscount? discount;
+  final int roundOffCents;
 
   final String id;
   final List<BasketLine> lines;
@@ -44,6 +46,7 @@ class ParkedSale {
         if (note != null) 'note': note,
         if (discount?.amountCents != null) 'discountCents': discount!.amountCents,
         if (discount?.percentBp != null) 'discountBp': discount!.percentBp,
+        if (roundOffCents > 0) 'roundOffCents': roundOffCents,
       });
 
   static ParkedSale fromPayload(String id, String payload,
@@ -64,6 +67,7 @@ class ParkedSale {
           : j['discountCents'] is int
               ? BillDiscount.amount(j['discountCents'] as int)
               : null,
+      roundOffCents: j['roundOffCents'] as int? ?? 0,
     );
   }
 }

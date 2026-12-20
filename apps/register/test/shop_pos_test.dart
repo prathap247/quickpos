@@ -77,6 +77,30 @@ void main() {
       expect((b.billDiscount, b.note), (null, null));
     });
 
+    test('round off comes after the discount, spread over the lines, and never past the bill', () {
+      final b = Basket(clock: () => noon)
+        ..add(milk)
+        ..add(cola)
+        ..add(cola); // $11.50
+      b.setBillDiscount(const BillDiscount.percent(1000)); // -1.15
+      b.setRoundOff(35);
+      expect((b.discountOnlyCents, b.appliedRoundOffCents, b.totalCents), (115, 35, 1000));
+      final sale = Checkout(registerId: 'r', clock: () => noon)
+          .sale(b, PaymentPlan(b.totalCents)..addCash('p', 1000), number: 1);
+      expect(sale.lines.fold(0, (s, l) => s + l.totalCents), 1000);
+      b.setRoundOff(5000);
+      expect(b.totalCents, 0);
+      b.clear();
+      expect(b.roundOffCents, 0);
+    });
+
+    test('a parked bill keeps its round off', () {
+      final b = Basket(clock: () => noon)..add(cola);
+      final p = ParkedSale(id: 'p', lines: b.lines, createdAt: noon, roundOffCents: 50);
+      final back = ParkedSale.fromPayload('p', p.toPayload(), createdAt: noon);
+      expect(back.roundOffCents, 50);
+    });
+
     test('a parked bill keeps its discount and note', () {
       final b = Basket(clock: () => noon)..add(cola);
       final parked = ParkedSale(
@@ -195,6 +219,23 @@ void main() {
       expect(receipt, contains('Bill discount'));
       expect(receipt, contains('Note: Deliver Friday'));
       expect(sales.sales.single.discountCents, 35);
+    });
+
+    testWidgets('round off above the total: quick buttons or a typed total', (tester) async {
+      await pump(tester);
+      await tap(tester, 'product-p-cola-1-25');
+      await tap(tester, 'product-p-cola-1-25'); // $7.00
+      await tap(tester, 'product-p-milk-2l');
+      final before = tester.widget<Text>(find.byKey(const Key('basket-total'))).data!;
+      expect(before, isNot(r'$10.00'));
+      await tap(tester, 'round-off');
+      await tester.enterText(find.byKey(const Key('round-off-total')), '10');
+      await tap(tester, 'round-off-ok');
+      expect(tester.widget<Text>(find.byKey(const Key('basket-total'))).data, r'$10.00');
+      expect(find.byKey(const Key('round-off-row')), findsOneWidget);
+      await tap(tester, 'round-off');
+      await tap(tester, 'round-off-remove');
+      expect(tester.widget<Text>(find.byKey(const Key('basket-total'))).data, before);
     });
 
     testWidgets('pay later shows once a member is on the bill', (tester) async {

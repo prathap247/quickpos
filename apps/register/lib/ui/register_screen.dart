@@ -258,6 +258,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         ageVerified: _basket.ageVerified,
         note: _basket.note,
         discount: _basket.billDiscount,
+        roundOffCents: _basket.roundOffCents,
       ));
     } catch (e) {
       // The basket is only cleared once the parked copy is safely on disk.
@@ -312,7 +313,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       ..quantity = l.quantity
                       ..unitPriceCents = l.unitPriceCents));
           }
-          _basket.restore(lines, member: s.member, ageVerified: s.ageVerified, note: s.note, discount: s.discount);
+          _basket.restore(lines, member: s.member, ageVerified: s.ageVerified, note: s.note, discount: s.discount, roundOffCents: s.roundOffCents);
         }
       } catch (e) {
         // Taken off the parked list but not back on the basket: park it again
@@ -687,6 +688,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _queryFocus.requestFocus();
   }
 
+  /// Rounds the bill down for a bulk buy. Warns before it takes the bill
+  /// below cost.
+  Future<void> _roundOff() async {
+    if (_basket.isEmpty) return;
+    final before = _basket.roundOffCents;
+    final cents = await askRoundOff(context,
+        totalCents: _basket.totalCents + _basket.appliedRoundOffCents, currentCents: _basket.appliedRoundOffCents);
+    if (cents == null || !mounted) return _queryFocus.requestFocus();
+    _basket.setRoundOff(cents);
+    if (cents > 0 && _basket.profitCents < 0) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Sell below cost?'),
+          content: Text('Rounded off, the bill loses ${formatCents(-_basket.profitCents)}.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(
+              key: const Key('allow-below-cost'),
+              style: FilledButton.styleFrom(backgroundColor: lossColor),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Round off anyway'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) _basket.setRoundOff(before);
+    }
+    _queryFocus.requestFocus();
+  }
+
   Future<void> _billNote() async {
     final text = await askBillNote(context, current: _basket.note);
     if (text != null) _basket.setNote(text);
@@ -958,6 +990,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             onQuantity: _setQuantity,
             onPrice: _setPrice,
             onDiscount: _billDiscount,
+            onRoundOff: _roundOff,
             onNote: _billNote,
           ),
         );
@@ -1001,6 +1034,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     onQuantity: _setQuantity,
                     onPrice: _setPrice,
                     onDiscount: _billDiscount,
+                    onRoundOff: _roundOff,
                     onNote: _billNote,
                   ),
                 ]),
@@ -1385,10 +1419,14 @@ class _BasketPane extends StatelessWidget {
       required this.parkedCount,
       required this.onDiscount,
       required this.onNote,
+      required this.onRoundOff,
       this.phone = false});
 
   /// Discount on the whole bill, and a note on it.
   final VoidCallback onDiscount;
+
+  /// Round the total down, for a bulk buy.
+  final VoidCallback onRoundOff;
   final VoidCallback onNote;
   final Basket basket;
 
@@ -1471,8 +1509,8 @@ class _BasketPane extends StatelessWidget {
           if (basket.savingCents > 0)
             _row(context, member == null ? 'Offers' : 'Member savings', 'Saving ${formatCents(basket.savingCents)}',
                 color: profitColor),
-          if (basket.billDiscountCents > 0)
-            _row(context, basket.billDiscount!.label, '−${formatCents(basket.billDiscountCents)}',
+          if (basket.discountOnlyCents > 0)
+            _row(context, basket.billDiscount!.label, '−${formatCents(basket.discountOnlyCents)}',
                 color: profitColor, key: const Key('bill-discount-row')),
           if (basket.note != null) _row(context, 'Note', basket.note!, key: const Key('bill-note-row')),
           Row(children: [
@@ -1507,6 +1545,26 @@ class _BasketPane extends StatelessWidget {
                 label: const Text('Clear'),
               ),
             ],
+          ]),
+          // Bulk buys are often rounded down: the button sits right above
+          // the total and the pay buttons.
+          Row(children: [
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: OutlinedButton.icon(
+                  key: const Key('round-off'),
+                  onPressed: basket.isEmpty ? null : onRoundOff,
+                  icon: const Icon(Icons.price_change_outlined, size: 18),
+                  label: Text(basket.appliedRoundOffCents > 0 ? 'Change round off' : 'Round off'),
+                ),
+              ),
+            ),
+            const Spacer(),
+            if (basket.appliedRoundOffCents > 0)
+              Text('Rounded off −${formatCents(basket.appliedRoundOffCents)}',
+                  key: const Key('round-off-row'),
+                  style: t.titleSmall?.copyWith(color: profitColor, fontWeight: FontWeight.w700)),
           ]),
           if (!phone) ...[
           const SizedBox(height: 4),
@@ -1615,56 +1673,23 @@ class _LineTile extends StatefulWidget {
 }
 
 class _LineTileState extends State<_LineTile> {
-  late final _price = TextEditingController(text: _plain(widget.line.unitPriceCents));
-  final _priceFocus = FocusNode();
+  bool _editing = false;
 
-  static String _plain(int c) => '${c ~/ 100}.${(c % 100).toString().padLeft(2, '0')}';
-
-  @override
-  void initState() {
-    super.initState();
-    _priceFocus.addListener(() {
-      if (!_priceFocus.hasFocus) _applyPrice();
-    });
-  }
-
-  @override
-  void didUpdateWidget(_LineTile old) {
-    super.didUpdateWidget(old);
-    if (!_priceFocus.hasFocus && old.line.unitPriceCents != widget.line.unitPriceCents) {
-      _price.text = _plain(widget.line.unitPriceCents);
-    }
-  }
-
-  @override
-  void dispose() {
-    _price.dispose();
-    _priceFocus.dispose();
-    super.dispose();
-  }
-
-  bool _applying = false;
-
-  Future<void> _applyPrice() async {
-    if (_applying) return;
-    final cents = parseDollars(_price.text);
-    if (cents == null || cents <= 0) {
-      _price.text = _plain(widget.line.unitPriceCents);
-      return;
-    }
-    _applying = true;
+  /// Tap the price (each or the line total) to change it.
+  Future<void> _editPrice() async {
+    if (_editing || widget.line.locked) return;
+    _editing = true;
     try {
-      final ok = await widget.onPrice(cents);
-      if (!ok && mounted) _price.text = _plain(widget.line.unitPriceCents);
+      final cents = await showDialog<int>(context: context, builder: (_) => _PriceDialog(line: widget.line));
+      if (cents != null && mounted) await widget.onPrice(cents);
     } finally {
-      _applying = false;
+      _editing = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final scheme = Theme.of(context).colorScheme;
     final l = widget.line;
     final m = l.marginBp;
     final id = l.productId;
@@ -1692,7 +1717,19 @@ class _LineTileState extends State<_LineTile> {
                 style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
           ),
           const SizedBox(width: 8),
-          Text(formatCents(l.totalCents), key: Key('line-total-$id'), style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          InkWell(
+            key: Key('line-total-$id'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: l.locked || l.isWeighed ? null : _editPrice,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              child: Text(formatCents(l.totalCents),
+                  style: t.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      decoration: l.locked || l.isWeighed ? null : TextDecoration.underline,
+                      decorationStyle: TextDecorationStyle.dotted)),
+            ),
+          ),
         ]),
         const SizedBox(height: 6),
         Row(children: [
@@ -1707,28 +1744,15 @@ class _LineTileState extends State<_LineTile> {
                   key: Key('qty-$id'), textAlign: TextAlign.center, style: t.titleMedium),
             ),
             round(Icons.add, Key('qty-plus-$id'), () => widget.onQuantity(l.quantity + 1)),
-            const SizedBox(width: 12),
-            Text('×', style: t.bodyMedium),
             const SizedBox(width: 8),
-            SizedBox(
-              width: 104,
-              child: TextField(
+            Text('×', style: t.bodyMedium),
+            Flexible(
+              child: TextButton(
                 key: Key('price-$id'),
-                controller: _price,
-                focusNode: _priceFocus,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                textInputAction: TextInputAction.done,
-                style: t.bodyLarge,
-                decoration: InputDecoration(
-                  prefixText: '\$',
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                  filled: true,
-                  fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
-                ),
-                onTap: () => _price.selection = TextSelection(baseOffset: 0, extentOffset: _price.text.length),
-                onSubmitted: (_) => _applyPrice(),
+                onPressed: l.locked ? null : _editPrice,
+                style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6), minimumSize: const Size(0, 36)),
+                child: FittedBox(
+                    fit: BoxFit.scaleDown, child: Text('${formatCents(l.unitPriceCents)} each', style: t.bodyLarge)),
               ),
             ),
           ],
@@ -1758,6 +1782,91 @@ class _LineTileState extends State<_LineTile> {
   }
 }
 
+
+/// Change a line's price: type the price each, or the total for the line
+/// (worked back to a price each). Returns the new price each in cents.
+class _PriceDialog extends StatefulWidget {
+  const _PriceDialog({required this.line});
+  final BasketLine line;
+
+  @override
+  State<_PriceDialog> createState() => _PriceDialogState();
+}
+
+class _PriceDialogState extends State<_PriceDialog> {
+  late final _c = TextEditingController(text: (widget.line.unitPriceCents / 100).toStringAsFixed(2));
+  bool _total = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _c.selection = TextSelection(baseOffset: 0, extentOffset: _c.text.length);
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  int get _qty => widget.line.quantity;
+
+  int? get _each {
+    final v = parseDollars(_c.text);
+    if (v == null || v < 0) return null;
+    return _total ? roundDiv(v, _qty) : v;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final each = _each;
+    return AlertDialog(
+      title: Text(widget.line.name),
+      content: SizedBox(
+        width: 360,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (_qty > 1)
+            SegmentedButton<bool>(
+              segments: [
+                const ButtonSegment(value: false, label: Text('Price each', key: Key('price-mode-each'))),
+                ButtonSegment(value: true, label: Text('Total for $_qty', key: const Key('price-mode-total'))),
+              ],
+              selected: {_total},
+              onSelectionChanged: (v) => setState(() {
+                _total = v.first;
+                final e = each ?? widget.line.unitPriceCents;
+                _c.text = ((_total ? e * _qty : e) / 100).toStringAsFixed(2);
+              }),
+            ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('price-edit'),
+            controller: _c,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(prefixText: '\$ ', labelText: _total ? 'Total for $_qty' : 'Price each'),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) {
+              final e = _each;
+              if (e != null) Navigator.pop(context, e);
+            },
+          ),
+          const SizedBox(height: 8),
+          if (each != null && _qty > 1) Text('$_qty × ${formatCents(each)} = ${formatCents(each * _qty)}'),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          key: const Key('price-ok'),
+          onPressed: each == null ? null : () => Navigator.pop(context, each),
+          child: const Text('Change price'),
+        ),
+      ],
+    );
+  }
+}
 
 /// Phone only: the total and the pay buttons, always in reach under both tabs.
 class _PhonePayBar extends StatelessWidget {

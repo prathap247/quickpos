@@ -58,7 +58,9 @@ void main() {
     await tester.tap(find.byKey(const Key('qty-plus-p-cola-1-25')));
     await tester.pumpAndSettle();
     expect(basket.lines.single.quantity, 2);
-    await tester.enterText(find.byKey(const Key('price-p-cola-1-25')), '1.00');
+    await tester.tap(find.byKey(const Key('price-p-cola-1-25')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('price-edit')), '1.00');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     // Below cost asks first; cancel keeps the old price.
@@ -67,7 +69,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(basket.lines.single.unitPriceCents, 350);
 
-    await tester.enterText(find.byKey(const Key('price-p-cola-1-25')), '1.00');
+    await tester.tap(find.byKey(const Key('price-p-cola-1-25')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('price-edit')), '1.00');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('allow-below-cost')));
@@ -153,7 +157,9 @@ void main() {
     await pump(tester, sales: sales);
     await tester.tap(find.byKey(const Key('product-p-cola-1-25')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('price-p-cola-1-25')), '3.52');
+    await tester.tap(find.byKey(const Key('price-p-cola-1-25')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('price-edit')), '3.52');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('pay')));
