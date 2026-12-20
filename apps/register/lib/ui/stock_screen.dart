@@ -209,7 +209,9 @@ class _StockScreenState extends State<StockScreen> {
             key: const Key('stock-mode'),
             segments: [
               for (final m in StockMode.values)
-                ButtonSegment(value: m, icon: Icon(m.icon), label: Text(m.label, key: Key('stock-mode-${m.name}'))),
+                ButtonSegment(value: m, icon: Icon(m.icon), label: Text(
+                        m == StockMode.receive && MediaQuery.sizeOf(context).width < 600 ? 'Receive' : m.label,
+                        key: Key('stock-mode-${m.name}'))),
             ],
             selected: {_mode},
             onSelectionChanged: (v) => _setMode(v.first),

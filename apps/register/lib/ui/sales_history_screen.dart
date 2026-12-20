@@ -94,9 +94,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             key: const Key('sales-search'),
             controller: _search,
             keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search),
-              hintText: 'Bill number (leave empty for recent bills)',
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: MediaQuery.sizeOf(context).width < 600 ? 'Bill number' : 'Bill number (leave empty for recent bills)',
             ),
             onChanged: (_) => _load(),
           ),

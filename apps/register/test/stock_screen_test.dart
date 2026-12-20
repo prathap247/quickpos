@@ -128,6 +128,9 @@ void main() {
   testWidgets('a scanned barcode opens the product; the screen fits a phone', (tester) async {
     await pumpApp(tester, size: const Size(390, 844));
     await login(tester, '2222');
+    // On a phone, Stock is in the side menu.
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await tester.pumpAndSettle();
     await tap(tester, 'open-stock');
     await tester.enterText(find.byKey(const Key('stock-search')), '9300675024235');
     await tester.testTextInput.receiveAction(TextInputAction.done);
