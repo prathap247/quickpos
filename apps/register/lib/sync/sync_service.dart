@@ -173,10 +173,15 @@ class SyncService {
   // --- running ------------------------------------------------------------
 
   /// How often a healthy till syncs by itself: sales out, prices, members
-  /// and offers in. Stock levels (one larger list) come every [stockEvery].
+  /// and offers in. Stock levels (one larger list) come every [stockEvery],
+  /// so a count made on the owner site shows on the till within seconds.
   static const autoEvery = Duration(seconds: 10);
-  static const stockEvery = Duration(minutes: 1);
+  static const stockEvery = Duration(seconds: 20);
   DateTime? _lastStock;
+
+  /// Goes up when anything from the owner site arrives (products, prices,
+  /// stock levels, offers, members, till settings), so open screens reload.
+  final serverChanged = ValueNotifier<int>(0);
 
   /// Runs in the background: every [autoEvery], plus straight after [nudge].
   /// Failures back off from 30 seconds up to 10 minutes.
@@ -279,17 +284,19 @@ class SyncService {
       await _seedCatalogue(client);
       final sending = ((await db.rawQuery('SELECT COUNT(*) AS n FROM outbox WHERE sent_at IS NULL AND error IS NULL')).first['n'] as int) > 0;
       await _push(client);
-      await _pull(client);
-      if (members != null) await _pullList('member_cursor', (since) => client.members(since: since, limit: pullLimit), members!.applyFromServer);
-      if (offers != null) await _pullList('offer_cursor', (since) => client.offers(since: since, limit: pullLimit), offers!.applyFromServer);
+      var changed = await _pull(client);
+      if (members != null && await _pullList('member_cursor', (since) => client.members(since: since, limit: pullLimit), members!.applyFromServer)) changed = true;
+      if (offers != null && await _pullList('offer_cursor', (since) => client.offers(since: since, limit: pullLimit), offers!.applyFromServer)) changed = true;
       // Fresh levels after this till sends sales or stock moves, else once a minute.
       if (sending || _lastStock == null || !_clock().isBefore(_lastStock!.add(stockEvery))) {
         final stock = await client.stockLevels();
         await SqliteStockRepository.applyLevels(db, stock.levels);
+        changed = true;
         if (stock.lowStockDefault != null) await _set('low_stock_default', '${stock.lowStockDefault}');
-        await _pullTillSettings(client);
+        if (await _pullTillSettings(client)) changed = true;
         _lastStock = _clock();
       }
+      if (changed) serverChanged.value++;
       final now = _clock();
       await _set('last_sync', now.toUtc().toIso8601String());
       _failures = 0;
@@ -379,48 +386,59 @@ class SyncService {
     });
   }
 
-  Future<void> _pull(ApiClient client) async {
+  /// Products changed since the cursor. True when any arrived.
+  Future<bool> _pull(ApiClient client) async {
     final limit = pullLimit;
     var cursor = await _setting('product_cursor');
+    var any = false;
     while (true) {
       final page = await client.products(since: cursor, limit: limit);
-      if (page.length > 0) await products.applyFromServer(page.active, page.inactiveIds);
+      if (page.length > 0) {
+        await products.applyFromServer(page.active, page.inactiveIds);
+        any = true;
+      }
       if (page.cursor != null && page.cursor != cursor) {
         cursor = page.cursor;
         await _set('product_cursor', cursor);
       }
-      if (page.length < limit) return;
+      if (page.length < limit) return any;
     }
   }
 
-  Future<void> _pullList<T>(String key, Future<(List<T>, String?)> Function(String? since) fetch,
+  /// True when any item arrived.
+  Future<bool> _pullList<T>(String key, Future<(List<T>, String?)> Function(String? since) fetch,
       Future<void> Function(List<T>) apply) async {
     var cursor = await _setting(key);
+    var any = false;
     while (true) {
       final (items, next) = await fetch(cursor);
-      if (items.isNotEmpty) await apply(items);
+      if (items.isNotEmpty) {
+        await apply(items);
+        any = true;
+      }
       if (next != null && next != cursor) {
         cursor = next;
         await _set(key, cursor);
       }
-      if (items.length < pullLimit) return;
+      if (items.length < pullLimit) return any;
     }
   }
 
   /// Applies the owner site's settings for every till, once per change.
   /// Keys the owner never set keep this till's own value.
-  Future<void> _pullTillSettings(ApiClient client) async {
+  Future<bool> _pullTillSettings(ApiClient client) async {
     final Map<String, dynamic>? settings;
     final String? at;
     try {
       (settings, at) = await client.tillSettings();
     } on ApiException catch (e) {
-      if (e.status == 404) return; // a server from before till settings
+      if (e.status == 404) return false; // a server from before till settings
       rethrow;
     }
-    if (settings == null || at == null || at == await _setting('till_settings_at')) return;
+    if (settings == null || at == null || at == await _setting('till_settings_at')) return false;
     await applyTillSettings(settings);
     await _set('till_settings_at', at);
+    return true;
   }
 
   @visibleForTesting

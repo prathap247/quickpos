@@ -50,10 +50,12 @@ class _StockScreenState extends State<StockScreen> {
   void initState() {
     super.initState();
     _refresh();
+    widget.services.sync?.serverChanged.addListener(_refresh);
   }
 
   @override
   void dispose() {
+    widget.services.sync?.serverChanged.removeListener(_refresh);
     _query.dispose();
     _queryFocus.dispose();
     super.dispose();

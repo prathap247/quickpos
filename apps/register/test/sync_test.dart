@@ -373,16 +373,19 @@ void main() {
     expect(jsonDecode(jsonEncode(s.toSyncJson())), example);
   });
 
-  test('quiet rounds every 10 seconds skip the stock list until a minute passes or something is sent', () async {
+  test('quiet rounds every 10 seconds skip the stock list until 20 seconds pass or something is sent', () async {
     await sync.saveConfig(const SyncConfig('https://api.test', 'key-1', storeId: 'store-1'));
     await sync.syncNow();
     expect(api.calls.where((c) => c == 'GET /v1/stock'), hasLength(1));
+    expect(sync.serverChanged.value, 1, reason: 'open screens reload the new levels');
     await sync.syncNow();
-    expect(api.calls.where((c) => c == 'GET /v1/stock'), hasLength(1), reason: 'nothing sent, under a minute');
+    expect(api.calls.where((c) => c == 'GET /v1/stock'), hasLength(1), reason: 'nothing sent, under 20 seconds');
+    expect(sync.serverChanged.value, 1, reason: 'nothing new arrived, so screens stay put');
     await sell('q');
     await sync.syncNow();
     expect(api.calls.where((c) => c == 'GET /v1/stock'), hasLength(2), reason: 'a sale went up');
     expect(SyncService.autoEvery, const Duration(seconds: 10));
+    expect(SyncService.stockEvery, const Duration(seconds: 20));
   });
 
   test('looks up a bill sold on another till, for a return', () async {

@@ -27,6 +27,13 @@ class _OffersScreenState extends State<OffersScreen> {
   void initState() {
     super.initState();
     _load();
+    s.offers.changed.addListener(_load);
+  }
+
+  @override
+  void dispose() {
+    s.offers.changed.removeListener(_load);
+    super.dispose();
   }
 
   Future<void> _load() async {
