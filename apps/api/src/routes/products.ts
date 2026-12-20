@@ -109,6 +109,8 @@ export async function saveProduct(client: pg.PoolClient, store: string, p: Produ
                                   ELSE products.previous_cost_cents END,
        cost_changed_at = CASE WHEN products.cost_cents <> EXCLUDED.cost_cents THEN clock_timestamp()
                               ELSE products.cost_changed_at END,
+       price_changed_at = CASE WHEN products.price_cents <> EXCLUDED.price_cents THEN clock_timestamp()
+                               ELSE products.price_changed_at END,
        updated_at = clock_timestamp()`,
     [p.id, store, p.name, p.category ?? null, p.priceCents, p.costCents, p.memberPriceCents ?? null, p.gstFree, p.active,
      p.reorderAt ?? null, p.reorderAt !== undefined, p.ageRestricted ?? null, p.soldByWeight ?? null, packOf ?? null,

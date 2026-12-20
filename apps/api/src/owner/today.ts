@@ -2,13 +2,14 @@ import type { FastifyPluginAsync } from 'fastify';
 import type pg from 'pg';
 import { esc, money } from './html.js';
 import { guard, shell } from './backoffice.js';
+import { attentionCard, attentionItems } from './attention.js';
 
 const ago = (minutes: number) =>
   minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
 
 /**
  * GET /owner/today: the shop right now. Sales so far against the same time
- * last week, hour by hour, and what each till is doing. Refreshes itself every minute (no scripts).
+ * last week, what needs the owner, hour by hour, and what each till is doing. Refreshes itself every minute (no scripts).
  */
 export const todayRoutes =
   (pool: pg.Pool): FastifyPluginAsync =>
@@ -29,7 +30,8 @@ export const todayRoutes =
               coalesce(sum(total_cents) FILTER (WHERE status <> 'voided'), 0) AS sales,
               coalesce(sum((SELECT sum(l.quantity) FROM sale_lines l WHERE l.sale_id = sales.id)) FILTER (WHERE status = 'completed'), 0) AS items`;
 
-      const [today, lastWeek, hours, tills] = await Promise.all([
+      const [attention, today, lastWeek, hours, tills] = await Promise.all([
+        attentionItems(pool, o.storeId, o.tz),
         pool.query<{ bills: string; sales: string; items: string }>(
           `SELECT ${sums} FROM sales WHERE store_id = $1 AND created_at >= ${span} AND created_at <= now()`,
           args,
@@ -112,6 +114,7 @@ export const todayRoutes =
             ${tile('Average bill', money(bills ? Math.round(Number(t.sales) / bills) : 0))}
             ${tile('Items sold', esc(t.items) + change(Number(t.items), Number(p.items)))}
           </div>
+          ${attentionCard(attention)}
           <section class="card"><h2>Tills right now</h2>
             ${tills.rows.length ? `<div class="scroll"><table><tr><th>Till</th><th>Cashier</th><th>Status</th><th class="n">Customers</th><th class="n">Sales</th></tr>${tillRows}</table></div>
               <p class="mute small">Serving means a bill in the last 10 minutes. A till shows here once it sends a bill today; offline tills catch up when they reconnect.</p>` : '<p class="mute">No bills yet today.</p>'}

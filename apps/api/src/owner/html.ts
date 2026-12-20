@@ -41,6 +41,7 @@ nav a{color:inherit;font-weight:500;padding:9px 12px;border-radius:10px;transiti
 nav a:hover{text-decoration:none;color:#fff;background:rgba(255,255,255,.07)}
 header nav a[aria-current]{color:#fff;background:rgba(200,162,74,.16);box-shadow:inset 3px 0 0 var(--gold)}
 header form{display:flex;gap:6px;align-items:center}
+.attention{list-style:none;margin:0;padding:0}.attention li{padding:10px 12px;border-radius:10px;margin:0 0 6px;border-left:4px solid var(--gold);background:rgba(200,162,74,.08)}.attention li.bad{border-left-color:#b42318;background:rgba(180,35,24,.06)}.attention a{color:inherit;text-decoration:none;font-weight:600;display:block}.attention a::after{content:" →";opacity:.5}
 .searchbar{display:flex;gap:8px;align-items:center;margin:0 0 16px}.searchbar input{flex:1;font-size:16px;padding:12px 14px}
 header input{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.14);color:#fff;min-width:0}header input::placeholder{color:#93a1b5}
 header input:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(200,162,74,.25)}header input[type=date]{color-scheme:dark}

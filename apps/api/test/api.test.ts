@@ -679,7 +679,23 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     r = await app.inject({ url: '/owner/products/costs', headers: { cookie } });
     assert.match(r.body, /Lager 375ml/);
     assert.match(r.body, /\$1.80 → \$2.00/);
-    assert.match(r.body, /<b>\$4.49<\/b>/, 'keeps 50.5% margin: 2.00 / (1 - .505) * 1.1 = 4.44, ends in 9');
+    assert.match(r.body, /Use \$4.49/, 'keeps 50.5% margin: 2.00 / (1 - .505) * 1.1 = 4.44, ends in 9');
+
+    // The Today page lists it under Needs your attention, with a link to fix it.
+    r = await app.inject({ url: '/owner/today', headers: { cookie } });
+    assert.match(r.body, /Needs your attention/);
+    assert.match(r.body, /href="\/owner\/products\/costs">1 cost rise waiting for a new price/);
+
+    // One tap sets the suggested price (worked out on the server, not taken from the form).
+    const lager = (await pool.query(`SELECT id FROM products WHERE name = 'Lager 375ml' AND store_id = 'store-1'`)).rows[0]?.id
+      ?? (await pool.query(`SELECT id FROM products WHERE name = 'Lager 375ml'`)).rows[0].id;
+    r = await post('/owner/products/costs/apply', { ids: lager, days: '30', price: '0.01' });
+    assert.equal(r.statusCode, 303);
+    assert.equal(Number((await pool.query(`SELECT price_cents FROM products WHERE id = $1`, [lager])).rows[0].price_cents), 449);
+    r = await app.inject({ url: '/owner/products/costs', headers: { cookie } });
+    assert.doesNotMatch(r.body, /Use \$4.49/, 'nothing left to update');
+    r = await app.inject({ url: '/owner/today', headers: { cookie } });
+    assert.doesNotMatch(r.body, /cost rise waiting/);
 
     r = await app.inject({ url: '/owner/labels?changed=0&q=Lager', headers: { cookie } });
     assert.match(r.body, /class="label"/);
@@ -786,7 +802,8 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.equal(mailer.sent.length, 1);
     const sent = mailer.sent[0]!;
     assert.deepEqual(sent.to, ['boss@shop.example', 'manager@shop.example']);
-    assert.equal(sent.subject, 'Corner Store: 1 out of stock, 1 running low');
+    assert.match(sent.subject, /^Corner Store: 1 out of stock, 1 running low(, \d+ things? to check)? \(test\)$/);
+    assert.match(sent.text, /^Corner Store: good morning\n\nYesterday \(/);
     assert.match(sent.text, /Milk 2L: 17 on hand, alert at 20, runs out 17 days, order 23/);
     assert.match(sent.text, /Bread \(OUT\)/);
     assert.match(sent.html, /https:\/\/pos\.example\/owner\/stock\?show=low/);
@@ -870,6 +887,16 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.match(html, /<b>Front till<\/b><\/td>\s*<td>Ann<\/td>/, 'till shows its name and the latest cashier');
     assert.match(html, /tag live">Serving/);
     assert.doesNotMatch(html, /Cashier speed|Fastest/, 'cashier speed was removed (owner no longer needs it)');
+
+    // End of day $5 short on the front till shows under Needs your attention.
+    await pool.query(
+      `INSERT INTO settlements (id, store_id, register_id, trading_day, sales_cents, by_tender, float_cents, expected_cash_cents,
+                                counted_cash_cents, card_system_cents, card_terminal_cents, created_at)
+       VALUES ('st-live', 'shop4', 'reg-live', (now() AT TIME ZONE 'Australia/Sydney')::date, 4300, '{}', 0, 4300, 3800, 0, 0, now())`,
+    );
+    r = await app.inject({ url: '/owner/today', headers: { cookie } });
+    assert.match(r.body, /Needs your attention/);
+    assert.match(r.body, /<li class="bad"><a href="\/owner\?date=[\d-]+">Front till: cash short \$5\.00 at end of day<\/a>/);
 
     r = await app.inject({ url: '/owner/today?period=7', headers: { cookie } });
     assert.equal(r.statusCode, 200, 'old links with a period still open');

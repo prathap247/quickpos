@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isEmail, mailerFromEnv, resendMailer } from '../src/alerts/email.ts';
-import { lowStockEmail } from '../src/alerts/low-stock.ts';
+import { lowStockEmail, morningSummary } from '../src/alerts/low-stock.ts';
 import type { StockLevel } from '../src/alerts/stock-levels.ts';
 import { parseQty } from '../src/owner/stock.ts';
 
@@ -56,4 +56,17 @@ test('Resend mailer posts JSON and reports a refusal', async () => {
   await assert.rejects(resendMailer('k', 'f@x.co', bad).send({ to: ['a@b.co'], subject: 'S', html: '', text: '' }), /403.*domain not verified/);
   assert.equal(mailerFromEnv({}), undefined);
   assert.equal(mailerFromEnv({ RESEND_API_KEY: 'k', ALERT_FROM_EMAIL: 'a@b.co' })?.name, 'Resend');
+});
+
+test('morning summary: yesterday against last week, then what needs the owner, with links', () => {
+  const y = { day: 'Sat 19 Dec', sales: 123450, bills: 87, prevSales: 100000, prevBills: 80 };
+  const m = morningSummary('My <Shop>', y, [
+    { text: 'Front till: cash short $5.00 at end of day', href: '/owner?date=2026-12-19', tone: 'bad' },
+    { text: '2 cost rises waiting for a new price (one tap each)', href: '/owner/products/costs', tone: 'warn' },
+  ], 'https://pos.example');
+  assert.match(m.text, /Yesterday \(Sat 19 Dec\): \$1,234\.50 from 87 customers \(\+23% on last week\)\./);
+  assert.match(m.text, /- Front till: cash short \$5\.00 at end of day \(https:\/\/pos\.example\/owner\?date=2026-12-19\)/);
+  assert.match(m.html, /My &#60;Shop&#62;/);
+  assert.match(m.html, /href="https:\/\/pos\.example\/owner\/products\/costs"/);
+  assert.match(morningSummary('S', { ...y, prevSales: 0 }, []).text, /All clear/);
 });
