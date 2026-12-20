@@ -21,6 +21,7 @@ import 'domain/store.dart';
 import 'hardware/hardware.dart';
 import 'hardware/display_server_io.dart';
 import 'hardware/network_printer.dart';
+import 'hardware/tyro_webview.dart';
 import 'services.dart';
 import 'sync/sync_service.dart';
 import 'ui/problems.dart';
@@ -72,9 +73,12 @@ Future<void> _start() async {
   final printer = NetworkPrinter(await settings.printer());
   final cardMode = await settings.get('card_machine');
   final linkly = LinklyCloudTerminal(LinklySettings.fromJson(await settings.get(linklySetting)));
+  final tyroBridge = WebViewTyroBridge();
+  final tyro = TyroTerminal(TyroSettings.fromJson(await settings.get(tyroSetting)), tyroBridge);
   final terminal = SwitchableTerminal(
       CardMachineMode.values.where((m) => m.name == cardMode).firstOrNull ?? CardMachineMode.standalone,
-      linkly: linkly);
+      linkly: linkly,
+      tyro: tyro);
   final display = await settings.get(customerDisplaySetting) == 'on' ? await startLocalDisplay() : null;
   final services = RegisterServices(
       products: products,
@@ -94,5 +98,5 @@ Future<void> _start() async {
     );
   // Store details changed on the owner site reach this till's receipts.
   sync.onStoreDetails = (store) => services.store = store;
-  runApp(QuickPosApp(services: services));
+  runApp(QuickPosApp(services: services, tyroBridge: tyroBridge));
 }

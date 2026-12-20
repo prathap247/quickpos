@@ -19,11 +19,12 @@ class SqliteSaleRepository implements SaleRepository {
           '''INSERT OR IGNORE INTO sales (id, status, total_cents, gst_cents,
                rounding_cents, created_at, number, register_id, shift_id,
                original_sale_id, approved_by, member_id, member_name, age_verified,
-               age_check, receipt_key)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+               age_check, receipt_key, note, discount_cents, staff_name)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
           [sale.id, sale.status.name, sale.totalCents, sale.gstCents, sale.roundingCents, created,
             sale.number, sale.registerId, sale.shiftId, sale.originalSaleId, sale.approvedBy,
-            sale.memberId, sale.memberName, sale.ageVerified ? 1 : 0, sale.ageCheck, sale.receiptKey],
+            sale.memberId, sale.memberName, sale.ageVerified ? 1 : 0, sale.ageCheck, sale.receiptKey,
+            sale.note, sale.discountCents, sale.staffName],
         );
         if (inserted == 0) return; // already saved
         final b = txn.batch();
@@ -107,11 +108,47 @@ class SqliteSaleRepository implements SaleRepository {
   Future<CompletedSale?> byId(String id) async {
     final s = await _db.query('sales', where: 'id = ?', whereArgs: [id]);
     if (s.isEmpty) return null;
-    final r = s.first;
     final lines = await _db.query('sale_lines', where: 'sale_id = ?', whereArgs: [id], orderBy: 'rowid');
     final pays = await _db.query('payments', where: 'sale_id = ?', whereArgs: [id], orderBy: 'rowid');
+    return _sale(s.first, lines, pays);
+  }
+
+  @override
+  Future<List<CompletedSale>> between(DateTime from, DateTime to) async {
+    final args = [from.toUtc().toIso8601String(), to.toUtc().toIso8601String()];
+    final sales = await _db.query('sales',
+        where: 'created_at >= ? AND created_at < ?', whereArgs: args, orderBy: 'created_at DESC');
+    const inRange = 'sale_id IN (SELECT id FROM sales WHERE created_at >= ? AND created_at < ?)';
+    final lines = await _db.query('sale_lines', where: inRange, whereArgs: args, orderBy: 'rowid');
+    final pays = await _db.query('payments', where: inRange, whereArgs: args, orderBy: 'rowid');
+    final linesBy = <String, List<Map<String, Object?>>>{};
+    for (final l in lines) {
+      (linesBy[l['sale_id'] as String] ??= []).add(l);
+    }
+    final paysBy = <String, List<Map<String, Object?>>>{};
+    for (final p in pays) {
+      (paysBy[p['sale_id'] as String] ??= []).add(p);
+    }
+    return [
+      for (final r in sales) _sale(r, linesBy[r['id']] ?? const [], paysBy[r['id']] ?? const []),
+    ];
+  }
+
+  @override
+  Future<void> logDrawerOpen(DrawerOpen d) => _db.insert('outbox', {
+        'kind': 'drawer',
+        'payload': jsonEncode(d.toSyncJson()),
+        'created_at': d.at.toUtc().toIso8601String(),
+      });
+
+  static CompletedSale _sale(
+      Map<String, Object?> r, List<Map<String, Object?>> lines, List<Map<String, Object?>> pays) {
+    final id = r['id'] as String;
     return CompletedSale(
       id: id,
+      note: r['note'] as String?,
+      discountCents: r['discount_cents'] as int? ?? 0,
+      staffName: r['staff_name'] as String?,
       number: (r['number'] as int?) ?? 0,
       registerId: (r['register_id'] as String?) ?? '',
       shiftId: r['shift_id'] as String?,

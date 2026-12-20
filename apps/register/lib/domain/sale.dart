@@ -13,7 +13,11 @@ enum Tender {
 
   /// A gift card or store credit, by its code. The balance is kept on the
   /// server, so it needs the internet.
-  giftcard('Gift card');
+  giftcard('Gift card'),
+
+  /// Pay later: the bill goes on a member's account. Paying it off is a
+  /// bill with no lines and a minus account payment.
+  account('Pay later');
 
   const Tender(this.label);
   final String label;
@@ -115,13 +119,14 @@ class SaleLineRecord {
           giftCardCode: l.giftCardCode,
         );
     final note = l.priceOverridden || l.notePrivate ? null : l.priceNote;
-    if (l.dealDiscountCents <= 0) return [rec(l.quantity, l.unitPriceCents, note)];
+    if (l.dealDiscountCents <= 0 && l.billDiscountCents <= 0) return [rec(l.quantity, l.unitPriceCents, note)];
     final total = l.totalCents;
     final base = total ~/ l.quantity;
     final extra = total - base * l.quantity;
+    final why = l.dealDiscountCents > 0 ? l.dealNote : 'Bill discount';
     return [
-      rec(l.quantity - extra, base, l.dealNote),
-      if (extra > 0) rec(extra, base + 1, l.dealNote),
+      rec(l.quantity - extra, base, why),
+      if (extra > 0) rec(extra, base + 1, why),
     ];
   }
 
@@ -193,9 +198,20 @@ class CompletedSale {
     this.startedAt,
     this.ageCheck,
     this.receiptKey,
+    this.note,
+    this.discountCents = 0,
   });
 
   final String id;
+
+  /// A note on the whole bill, printed on the receipt.
+  final String? note;
+
+  /// Discount on the whole bill, already in the lines' prices.
+  final int discountCents;
+
+  /// Paying off a pay later account: no goods, just money.
+  bool get isAccountPayment => lines.isEmpty && payments.any((p) => p.tender == Tender.account);
 
   /// How 18+ was checked: [AgeCheck.name] ('id' or 'over25').
   final String? ageCheck;
@@ -253,6 +269,8 @@ class CompletedSale {
         if (ageVerified) 'ageVerified': true,
         if (ageCheck != null) 'ageCheck': ageCheck,
         if (receiptKey != null) 'receiptKey': receiptKey,
+        if (note != null) 'note': note,
+        if (discountCents != 0) 'discountCents': discountCents,
         if (staffId != null) 'staffId': staffId,
         if (staffName != null) 'staffName': staffName,
         if (startedAt != null) 'startedAt': _isoWithOffset(startedAt!),
@@ -309,6 +327,8 @@ class CompletedSale {
       ageVerified: j['ageVerified'] == true,
       ageCheck: j['ageCheck'] as String?,
       staffName: j['staffName'] as String?,
+      note: j['note'] as String?,
+      discountCents: i(j['discountCents']),
       roundingCents: i(j['roundingCents']),
       totalCents: i(j['totalCents']),
       gstCents: i(j['gstCents']),

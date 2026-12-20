@@ -38,7 +38,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
   /// Back the way it was paid where possible; cash otherwise.
   Tender _defaultMethod() {
     final paid = widget.sale.payments.map((p) => p.tender).toSet();
-    for (final t in [Tender.ubereats, Tender.doordash, Tender.giftcard, Tender.card, Tender.transfer]) {
+    for (final t in [Tender.account, Tender.ubereats, Tender.doordash, Tender.giftcard, Tender.card, Tender.transfer]) {
       if (paid.contains(t)) return t;
     }
     return Tender.cash;
@@ -54,6 +54,8 @@ class _ReturnScreenState extends State<ReturnScreen> {
       if (paid.contains(Tender.doordash)) Tender.doordash,
       // Store credit lives on the server, so the till must be connected.
       if (widget.services.sync != null || paid.contains(Tender.giftcard)) Tender.giftcard,
+      // Bought on pay later: take it off what they owe.
+      if (paid.contains(Tender.account) && widget.sale.memberId != null) Tender.account,
     ];
   }
 
@@ -73,6 +75,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
         Tender.ubereats => 'Via Uber Eats',
         Tender.doordash => 'Via DoorDash',
         Tender.giftcard => 'Store credit',
+        Tender.account => 'Off their pay later account',
       };
 
   Future<void> _refund() async {
@@ -115,6 +118,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
         reference: reference,
         cardLabel: cardLabel,
         confirmedManually: manual,
+        memberId: _method == Tender.account ? widget.sale.memberId : null,
       );
       await svc.sales.save(refund);
       svc.sync?.nudge();
@@ -135,6 +139,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
               Tender.ubereats || Tender.doordash => 'Refund ${formatCents(amount)} through ${_method.label}.',
               Tender.giftcard => '${formatCents(amount)} put on store credit $_creditCode. '
                   'The code is printed on the refund slip; give it to the customer.',
+              Tender.account => '${formatCents(amount)} taken off what the customer owes.',
             },
             key: const Key('refund-done'),
           ),

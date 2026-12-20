@@ -174,12 +174,15 @@ class BasketLine {
   /// The deal's label, like "2 for \$5".
   String? dealNote;
 
+  /// This line's share of a discount on the whole bill.
+  int billDiscountCents = 0;
+
   /// Changed by hand at the till.
   bool get priceOverridden => unitPriceCents != autoPriceCents;
 
   /// Saving against the shelf price, for the receipt.
-  int get savingCents => (shelfPriceCents - unitPriceCents) * quantity + dealDiscountCents;
-  int get totalCents => unitPriceCents * quantity - dealDiscountCents;
+  int get savingCents => (shelfPriceCents - unitPriceCents) * quantity + dealDiscountCents + billDiscountCents;
+  int get totalCents => unitPriceCents * quantity - dealDiscountCents - billDiscountCents;
   int get totalCostCents => costCents * quantity;
   int get exGstTotalCents => exGst(totalCents, gstFree: gstFree);
   int get profitCents => exGstTotalCents - totalCostCents;
@@ -187,6 +190,19 @@ class BasketLine {
       priceCents: unitPriceCents, costCents: costCents, gstFree: gstFree);
   bool get belowCost => isBelowCost(
       priceCents: unitPriceCents, costCents: costCents, gstFree: gstFree);
+}
+
+/// A discount on the whole bill: [amountCents] off, or [percentBp] off
+/// (basis points, 1000 = 10%).
+class BillDiscount {
+  const BillDiscount.amount(int this.amountCents) : percentBp = null;
+  const BillDiscount.percent(int this.percentBp) : amountCents = null;
+  final int? amountCents;
+  final int? percentBp;
+
+  String get label => percentBp != null
+      ? '${(percentBp! / 100).toStringAsFixed(percentBp! % 100 == 0 ? 0 : 1)}% off the bill'
+      : 'Bill discount';
 }
 
 /// The product id on gift card lines. No product has it.
@@ -229,6 +245,28 @@ class Basket extends ChangeNotifier {
 
   /// How it was checked, saved on the bill for the licence's records.
   AgeCheck? ageCheck;
+
+  /// A note on the whole bill (printed on the receipt).
+  String? note;
+
+  /// Discount on the whole bill: a dollar amount, or a percentage in
+  /// basis points (1000 = 10%). Null for none.
+  BillDiscount? get billDiscount => _billDiscount;
+  BillDiscount? _billDiscount;
+
+  void setBillDiscount(BillDiscount? d) {
+    _billDiscount = d;
+    _changed();
+  }
+
+  void setNote(String? text) {
+    final t = text?.trim();
+    note = t == null || t.isEmpty ? null : t;
+    notifyListeners();
+  }
+
+  /// What the bill discount takes off now.
+  int get billDiscountCents => _lines.fold(0, (s, l) => s + l.billDiscountCents);
 
   /// When the first item went on this bill (or a parked bill came back):
   /// the owner's cashier speed counts from here to payment.
@@ -276,7 +314,32 @@ class Basket extends ChangeNotifier {
       _startedAt ??= _clock();
     }
     _applyDeals();
+    _applyBillDiscount();
     notifyListeners();
+  }
+
+  /// Spreads the bill discount over the lines (not gift cards) by their
+  /// value, in whole cents, so GST stays right per line. Never takes a
+  /// line below zero.
+  void _applyBillDiscount() {
+    for (final l in _lines) {
+      l.billDiscountCents = 0;
+    }
+    final d = _billDiscount;
+    if (d == null) return;
+    final eligible = [for (final l in _lines) if (!l.locked && l.totalCents > 0) l];
+    final base = eligible.fold(0, (s, l) => s + l.totalCents);
+    if (base <= 0) return;
+    var want = d.percentBp != null ? roundDiv(base * d.percentBp!, 10000) : d.amountCents!;
+    if (want > base) want = base;
+    if (want <= 0) return;
+    var left = want;
+    for (var i = 0; i < eligible.length; i++) {
+      final l = eligible[i];
+      final share = i == eligible.length - 1 ? left : want * l.totalCents ~/ base;
+      l.billDiscountCents = share;
+      left -= share;
+    }
   }
 
   /// Multi-buy deals. Units of the deal's products (not weighed, not
@@ -328,12 +391,15 @@ class Basket extends ChangeNotifier {
   }
 
   /// Puts a parked sale back.
-  void restore(List<BasketLine> lines, {Member? member, bool ageVerified = false}) {
+  void restore(List<BasketLine> lines,
+      {Member? member, bool ageVerified = false, String? note, BillDiscount? discount}) {
     _lines
       ..clear()
       ..addAll(lines);
     _member = member;
     this.ageVerified = ageVerified;
+    this.note = note;
+    _billDiscount = discount;
     _startedAt = lines.isEmpty ? null : _clock();
     _changed();
   }
@@ -442,6 +508,8 @@ class Basket extends ChangeNotifier {
     _member = null;
     ageVerified = false;
     ageCheck = null;
+    note = null;
+    _billDiscount = null;
     _changed();
   }
 

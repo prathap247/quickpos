@@ -316,7 +316,7 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
   const tile = (label: string, value: string) => `<div class="tile"><b>${value}</b><span>${esc(label)}</span></div>`;
   const tenderLabel: Record<string, string> = {
     cash: 'Cash', card: 'Card', transfer: 'Bank transfer', ubereats: 'Uber Eats', doordash: 'DoorDash',
-    giftcard: 'Gift card / store credit', cashout: 'EFTPOS cash out (from the drawer)',
+    giftcard: 'Gift card / store credit', account: 'Pay later (on account)', cashout: 'EFTPOS cash out (from the drawer)',
   };
 
   const saleRows = sales.rows

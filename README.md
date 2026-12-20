@@ -146,7 +146,17 @@ Inventory dashboard and low stock email:
 
 Owner site look: a calm, professional dashboard with Fraunces headings and Plus Jakarta Sans text (served from the API under the SIL Open Font License, in `apps/api/assets/fonts`), navy and gold colours, a side menu on laptops and a top menu on phones, sticky first table column on phones, and subtle fade-in and hover animations that turn off when the device asks for reduced motion.
 
-Not yet: connected card machine (Linkly first), signed installers.
+From a real shop's POS (December 2026):
+
+- **Tyro** card terminals, paired on Store and printer (Android, iPhone and Mac tills). The terminal's questions, like "Signature OK?", show on the card screen.
+- **Discount and note on the whole bill**: % or $ off, spread over the items so GST stays right; the note prints on the receipt.
+- **Pay later** for regular customers: with a member on the bill, Pay later puts it on their account. They pay it off at any till (⋮ → Pay later account). The owner site lists who owes what.
+- **Open drawer (no sale)** from ⋮, with a reason. Every opening is listed on the owner site.
+- **Bills** list by day or dates, payment type, bills or refunds, with a reprint button on each bill.
+- **Sales report** on the till (⋮ → Sales report, manager): totals, payments, categories, best sellers, staff and hours. Prints on the receipt printer.
+- **Sold out** tag on products with nothing on hand (only once the shop keeps stock), **quick edit** of price, cost, margin and stock from the product list, and categories down the side on tablets.
+
+Not yet: signed installers, Linkly and Tyro accreditation.
 
 ## Previews on your phone
 

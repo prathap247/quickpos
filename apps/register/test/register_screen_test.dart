@@ -85,10 +85,15 @@ void main() {
     expect(basket.isEmpty, isTrue);
   });
 
-  testWidgets('category chips filter the products', (tester) async {
+  testWidgets('categories down the side filter the products on a wide screen', (tester) async {
     await pump(tester);
     expect(find.byKey(const Key('category-all')), findsOneWidget);
-    final cats = tester.widgetList<ChoiceChip>(find.byType(ChoiceChip)).map((c) => (c.label as Text).data!).skip(1).toList();
+    expect(find.byKey(const Key('category-chips')), findsNothing, reason: 'wide screens list them down the side');
+    final cats = tester
+        .widgetList<ListTile>(find.descendant(of: find.byKey(const Key('category-side')), matching: find.byType(ListTile)))
+        .map((c) => (c.title as Text).data!)
+        .skip(1)
+        .toList();
     expect(cats, isNotEmpty);
     await tester.tap(find.byKey(Key('category-${cats.first}')));
     await tester.pumpAndSettle();

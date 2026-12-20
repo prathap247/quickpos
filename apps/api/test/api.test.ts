@@ -1102,4 +1102,50 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     r = await post('/owner/members/nope/remove');
     assert.match(r.body, /not found/);
   });
+  test('pay later, bill note and discount, drawer opened with no sale', async () => {
+    const at = '2026-12-20T11:00:00+11:00';
+    let r = await app.inject({ method: 'PUT', url: '/v1/members', headers: h, payload: { members: [{ id: 'mem-tab', name: 'Ravi Tab', phone: '0400 555 666' }] } });
+    assert.equal(r.statusCode, 200, r.body);
+    const line = (id: string, cents: number) => ({ id, productId: 'p-cola', name: 'Cola', quantity: 1, unitPriceCents: cents, shelfPriceCents: 400, costCents: 160, gstFree: false });
+    const onTab = {
+      id: 'tab-1', registerId: 'reg-1', status: 'completed', createdAt: at, memberId: 'mem-tab', note: 'Deliver Friday', discountCents: 40,
+      lines: [line('tab-l1', 360), line('tab-l2', 360)], payments: [{ id: 'tab-p1', tender: 'account', amountCents: 720 }], roundingCents: 0,
+    };
+    r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [onTab] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ url: '/v1/members/mem-tab/account', headers: h });
+    assert.deepEqual(r.json(), { memberId: 'mem-tab', owedCents: 720 });
+    // Paying $5 off: a bill with no lines.
+    const payOff = {
+      id: 'tab-2', registerId: 'reg-1', status: 'completed', createdAt: at, memberId: 'mem-tab', lines: [],
+      payments: [{ id: 'tab-p2', tender: 'cash', amountCents: 500 }, { id: 'tab-p3', tender: 'account', amountCents: -500 }], roundingCents: 0,
+    };
+    r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [payOff] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ url: '/v1/members/mem-tab/account', headers: h });
+    assert.equal(r.json().owedCents, 220);
+    r = await app.inject({ url: '/v1/members/mem-tab/account', headers: other });
+    assert.equal(r.json().owedCents, 0, 'another store sees nothing');
+    // No lines and no pay later is refused; pay later needs a member.
+    r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [{ ...payOff, id: 'tab-3', payments: [{ id: 'tab-p4', tender: 'cash', amountCents: 0 }] }] } });
+    assert.equal(r.statusCode, 400);
+    r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [{ ...onTab, id: 'tab-4', memberId: null, lines: [line('tab-l9', 100)], payments: [{ id: 'tab-p9', tender: 'account', amountCents: 100 }] }] } });
+    assert.equal(r.statusCode, 400);
+    const row = (await pool.query(`SELECT note, discount_cents::int AS d FROM sales WHERE id = 'tab-1'`)).rows[0];
+    assert.deepEqual(row, { note: 'Deliver Friday', d: 40 });
+
+    const open = { id: 'dr-1', registerId: 'reg-1', reason: 'Change for the till', staffName: 'Sam', createdAt: at };
+    r = await app.inject({ method: 'POST', url: '/v1/sync/drawer-opens', headers: h, payload: { opens: [open, open] } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM drawer_opens WHERE store_id = 'store-test'`)).rows[0].n, 1);
+
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    const ct = { 'content-type': 'application/x-www-form-urlencoded' };
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: ct, payload: enc({ email: 'owner@test.example', password: 'correct horse 1' }) });
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    r = await app.inject({ url: '/owner/cards', headers: { cookie } });
+    assert.match(r.body, /Ravi Tab/);
+    assert.match(r.body, /\$2\.20/);
+    assert.match(r.body, /Change for the till/);
+  });
 });

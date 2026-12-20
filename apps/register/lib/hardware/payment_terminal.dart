@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'linkly_terminal.dart';
+import 'tyro_terminal.dart';
 
 export 'linkly_terminal.dart' show LinklyCloudTerminal, LinklySettings, LinklyException;
+export 'tyro_terminal.dart' show TyroTerminal, TyroSettings, TyroException, TyroPrompt, TyroBridge;
 
 enum TerminalOutcome { approved, declined, cancelled, connectionLost }
 
@@ -104,6 +106,7 @@ class StandaloneTerminal implements PaymentTerminal {
 enum CardMachineMode {
   standalone('Standalone: any card machine'),
   linkly('Connected through Linkly: the till sends the amount'),
+  tyro('Tyro terminal: the till sends the amount'),
   practice('Practice: simulated machine for training');
 
   const CardMachineMode(this.label);
@@ -112,7 +115,7 @@ enum CardMachineMode {
 
 /// The till's card machine, switchable at run time from settings.
 class SwitchableTerminal implements PaymentTerminal {
-  SwitchableTerminal(this.mode, {SimulatedTerminal? practice, this.linkly})
+  SwitchableTerminal(this.mode, {SimulatedTerminal? practice, this.linkly, this.tyro})
       : practice = practice ?? SimulatedTerminal();
   CardMachineMode mode;
   final SimulatedTerminal practice;
@@ -120,6 +123,9 @@ class SwitchableTerminal implements PaymentTerminal {
   /// The Linkly PIN pad; null where it cannot run (browser preview).
   /// Until it is paired the till works as standalone.
   final LinklyCloudTerminal? linkly;
+
+  /// The Tyro terminal; null where it cannot run. Unpaired works as standalone.
+  final TyroTerminal? tyro;
   static const _standalone = StandaloneTerminal();
 
   /// The machine in use now.
@@ -127,6 +133,7 @@ class SwitchableTerminal implements PaymentTerminal {
         CardMachineMode.standalone => _standalone,
         CardMachineMode.practice => practice,
         CardMachineMode.linkly => linkly != null && linkly!.settings.paired ? linkly! : _standalone,
+        CardMachineMode.tyro => tyro != null && tyro!.settings.paired && tyro!.bridge.available ? tyro! : _standalone,
       };
 
   @override

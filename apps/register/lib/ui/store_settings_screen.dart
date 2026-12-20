@@ -71,6 +71,42 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
   String? _lkMessage;
 
   LinklyCloudTerminal? get _linkly => switch (s.hardware.terminal) { SwitchableTerminal t => t.linkly, _ => null };
+  TyroTerminal? get _tyro => switch (s.hardware.terminal) { SwitchableTerminal t => t.tyro, _ => null };
+  late final _tyMid = TextEditingController(text: _tyro?.settings.mid?.toString() ?? '');
+  late final _tyTid = TextEditingController(text: _tyro?.settings.tid?.toString() ?? '');
+  late final _tyKey = TextEditingController(text: _tyro?.settings.apiKey ?? '');
+  late bool _tyTest = _tyro?.settings.test ?? false;
+  String? _tyMessage;
+
+  /// Pairs with the Tyro terminal and keeps the integration key on this till.
+  Future<void> _pairTyro() async {
+    final term = _tyro;
+    final mid = int.tryParse(_tyMid.text.trim());
+    final tid = int.tryParse(_tyTid.text.trim());
+    if (term == null) return;
+    if (mid == null || tid == null) {
+      setState(() => _tyMessage = 'Type the merchant ID and terminal ID (numbers, from Tyro).');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _tyMessage = 'Open the integration pairing menu on the terminal…';
+    });
+    try {
+      final base = TyroSettings(test: _tyTest, apiKey: _tyKey.text.trim().isEmpty ? null : _tyKey.text.trim());
+      final paired = await TyroTerminal.pair(term.bridge, base, mid: mid, tid: tid, onStatus: (m) {
+        if (mounted) setState(() => _tyMessage = m);
+      });
+      await s.settings.set(tyroSetting, paired.toJson());
+      term.settings = paired;
+      _tyMessage = 'Paired. The till now sends card amounts to the Tyro terminal.';
+    } on TyroException catch (e) {
+      _tyMessage = e.message;
+    } catch (e) {
+      _tyMessage = 'Pairing failed ($e).';
+    }
+    if (mounted) setState(() => _busy = false);
+  }
 
   @override
   void initState() {
@@ -120,7 +156,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
 
   @override
   void dispose() {
-    for (final c in [_name, _abn, _address, _phone, _footer, _host, _port, _lkUser, _lkPass, _lkCode]) {
+    for (final c in [_name, _abn, _address, _phone, _footer, _host, _port, _lkUser, _lkPass, _lkCode, _tyMid, _tyTid, _tyKey]) {
       c.dispose();
     }
     super.dispose();
@@ -339,8 +375,47 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
               ),
               Text('Standalone works with any card machine: the cashier keys the amount on it and taps Approved. '
                   'Linkly connects the PIN pads of CBA, NAB, Westpac, ANZ and other banks: the till sends the amount, '
-                  'so nothing is keyed twice.',
+                  'so nothing is keyed twice. Tyro terminals connect the same way.',
                   style: t.bodySmall),
+              if (_card == CardMachineMode.tyro) ...[
+                const SizedBox(height: 12),
+                if (_tyro == null || !_tyro!.bridge.available)
+                  const Text('Tyro works in the installed Android, iPhone and Mac apps, not on Windows or in the browser '
+                      'preview. Until then card payments work as standalone.')
+                else ...[
+                  Text(
+                      _tyro!.settings.paired
+                          ? 'Paired with Tyro terminal ${_tyro!.settings.tid}${_tyro!.settings.test ? ' (test system)' : ''}.'
+                          : 'Not paired yet: card payments work as standalone until you pair.',
+                      key: const Key('tyro-status'),
+                      style: t.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 8),
+                  Text('Tyro gives you the merchant ID (MID) and terminal ID (TID). On the terminal open '
+                      'its integrated EFTPOS pairing menu (Tyro\'s set-up guide shows where), then tap Pair below.',
+                      style: t.bodySmall),
+                  const SizedBox(height: 8),
+                  field('tyro-mid', _tyMid, 'Merchant ID (MID)'),
+                  field('tyro-tid', _tyTid, 'Terminal ID (TID)'),
+                  field('tyro-key', _tyKey, 'QuickPOS API key from Tyro (leave empty on the test system)'),
+                  SwitchListTile(
+                    key: const Key('tyro-test'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Tyro test system (terminal simulator)'),
+                    value: _tyTest,
+                    onChanged: (v) => setState(() => _tyTest = v),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.tonalIcon(
+                        key: const Key('tyro-pair'),
+                        onPressed: _busy ? null : _pairTyro,
+                        icon: const Icon(Icons.link),
+                        label: Text(_tyro!.settings.paired ? 'Pair again' : 'Pair terminal')),
+                  ),
+                  if (_tyMessage != null)
+                    Padding(padding: const EdgeInsets.only(top: 8), child: Text(_tyMessage!, key: const Key('tyro-message'))),
+                ],
+              ],
               if (_card == CardMachineMode.linkly) ...[
                 const SizedBox(height: 12),
                 if (_linkly == null)

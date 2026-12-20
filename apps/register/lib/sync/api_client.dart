@@ -139,6 +139,7 @@ class ApiClient {
         'offer' => _send('PUT', '/v1/offers', body: {'offers': items}),
         'settlement' => _send('POST', '/v1/sync/settlements', body: {'settlements': items}),
         'refusal' => _send('POST', '/v1/sync/refusals', body: {'refusals': items}),
+        'drawer' => _send('POST', '/v1/sync/drawer-opens', body: {'opens': items}),
         _ => throw ApiException('unknown outbox kind $kind', status: 400),
       };
 
@@ -150,6 +151,12 @@ class ApiClient {
       for (final l in (j['levels'] as List).cast<Map<String, dynamic>>())
         l['productId'] as String: (l['onHand'] as num).toInt()
     }, (j['lowStockDefault'] as num?)?.toInt());
+  }
+
+  /// What a member owes on pay later, across every till.
+  Future<int> owedBy(String memberId) async {
+    final j = await _send('GET', '/v1/members/${Uri.encodeComponent(memberId)}/account');
+    return (j['owedCents'] as num).toInt();
   }
 
   /// Members changed since [since], and the next cursor.

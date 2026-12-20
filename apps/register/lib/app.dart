@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'hardware/tyro_webview.dart';
 import 'services.dart';
 import 'ui/problems.dart';
 import 'ui/register_screen.dart';
@@ -7,8 +8,11 @@ import 'ui/shift_gate.dart';
 import 'ui/theme.dart';
 
 class QuickPosApp extends StatelessWidget {
-  const QuickPosApp({super.key, required this.services});
+  const QuickPosApp({super.key, required this.services, this.tyroBridge});
   final RegisterServices services;
+
+  /// Hosts Tyro's hidden WebView when the till uses a Tyro terminal.
+  final WebViewTyroBridge? tyroBridge;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -16,6 +20,9 @@ class QuickPosApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         scaffoldMessengerKey: appMessenger,
         theme: buildTheme(),
+        builder: tyroBridge == null || !tyroBridge!.available
+            ? null
+            : (context, child) => TyroHost(bridge: tyroBridge!, child: child ?? const SizedBox.shrink()),
         home: services.staff != null && services.shifts != null
             ? ShiftGate(services: services)
             : RegisterScreen(services: services),
