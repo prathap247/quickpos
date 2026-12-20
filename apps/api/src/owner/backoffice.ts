@@ -40,10 +40,15 @@ export const shell = (o: Owner, on: NavItem, title: string, body: string, search
   page(
     `${title} · ${o.storeName}`,
     `<header><h1>${esc(o.storeName)}</h1>${nav(on)}
-      ${search ? `<form method="get" action="${search.action}"><input type="search" name="q" value="${esc(search.q)}" placeholder="${esc(search.placeholder)}" aria-label="${esc(search.placeholder)}"> <button class="ghost" type="submit">Search</button></form>` : ''}
-      ${signOut(o)}</header><main>${body}</main>`,
+      ${signOut(o)}</header><main>${search ? searchBar(search) : ''}${body}</main>`,
     refreshSeconds,
   );
+
+/** A search box at the top of the page, where owners look for it. */
+const searchBar = (s: { action: string; q: string; placeholder: string }) =>
+  `<form class="searchbar" method="get" action="${s.action}" role="search">
+    <input type="search" name="q" value="${esc(s.q)}" placeholder="Search: ${esc(s.placeholder)}" aria-label="${esc(s.placeholder)}">
+    <button type="submit">Search</button>${s.q ? ` <a class="btn" href="${s.action}">Clear</a>` : ''}</form>`;
 
 export const like = (q: string) => q.replace(/[\\%_]/g, (c) => '\\' + c);
 const pct = (bp: number | null) => (bp == null ? '' : `${(bp / 100).toFixed(1)}%`);

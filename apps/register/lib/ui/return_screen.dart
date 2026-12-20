@@ -87,7 +87,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
       approvedBy = await approveByManager(context,
           repo: svc.staff!,
           current: widget.session?.staff,
-          action: 'Refund ${formatCents(amount)} (${_methodLabel(_method)}) for sale ${widget.sale.number}.');
+          action: 'Refund ${formatCents(amount)} (${_methodLabel(_method)}) for bill ${billNo(widget.sale.number)}.');
       if (approvedBy == null || !mounted) return;
     }
 
@@ -130,7 +130,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
       await showDialog<void>(
         context: context,
         builder: (c) => AlertDialog(
-          title: Text('Refund ${refund.number} done'),
+          title: Text('Refund ${billNo(refund.number)} done'),
           content: Text(
             switch (_method) {
               Tender.cash => 'Give the customer ${formatCents(amount)} cash.',
@@ -162,7 +162,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
     final lines = widget.sale.lines;
     return Scaffold(
       appBar: AppBar(
-        title: Text('Return from sale ${widget.sale.number}'),
+        title: Text('Return from bill ${billNo(widget.sale.number)}'),
         actions: [
           TextButton(
             key: const Key('return-all'),

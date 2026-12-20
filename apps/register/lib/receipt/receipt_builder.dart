@@ -34,7 +34,7 @@ class ReceiptBuilder {
     out.add('');
     if (copy) center('*** COPY ***');
     center(sale.isRefund ? 'REFUND / ADJUSTMENT NOTE' : sale.isAccountPayment ? 'RECEIPT' : 'TAX INVOICE');
-    lr('${sale.isRefund ? 'Refund' : 'Bill'} ${sale.number.toString().padLeft(6, '0')}', _date(sale.createdAt));
+    lr('${sale.isRefund ? 'Refund' : 'Bill'} ${billNo(sale.number)}', _date(sale.createdAt));
     if (originalNumber != null) lr('For bill ${originalNumber.toString().padLeft(6, '0')}', '');
     out.add(rule);
 

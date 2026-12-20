@@ -88,3 +88,7 @@ int? priceForMargin({required int costCents, required int marginBp, required boo
   final incl = gstFree ? ex : (ex * 11 + 9) ~/ 10;
   return (incl + 10) ~/ 10 * 10 - 1;
 }
+
+/// A bill, refund or order number as printed: six digits, in order
+/// (000001, 000002 …), the same on screen, on the receipt and on the owner site.
+String billNo(int n) => n.toString().padLeft(6, '0');

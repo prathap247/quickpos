@@ -151,7 +151,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final svc = widget.services;
     final original = s.originalSaleId == null ? null : await svc.sales.byId(s.originalSaleId!);
     final ok = await svc.hardware.tryPrint(svc.receipts.build(s, originalNumber: original?.number, copy: true));
-    if (mounted) tellCashier(ok ? 'Copy of ${s.isRefund ? 'refund' : 'bill'} ${s.number} printed' : printerProblem, context: context, error: !ok);
+    if (mounted) tellCashier(ok ? 'Copy of ${s.isRefund ? 'refund' : 'bill'} ${billNo(s.number)} printed' : printerProblem, context: context, error: !ok);
   }
 
   String _payLabel(CompletedSale s) => {for (final p in s.payments) if (!p.cashOut) p.label}.join(' + ');
@@ -250,7 +250,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     ListTile(
                       key: Key('sale-${s.number}'),
                       leading: Icon(s.isRefund ? Icons.undo : s.isAccountPayment ? Icons.schedule : Icons.receipt_long_outlined),
-                      title: Text('${s.isRefund ? 'Refund' : s.isAccountPayment ? 'Pay later payment' : 'Bill'} ${s.number}'),
+                      title: Text('${s.isRefund ? 'Refund' : s.isAccountPayment ? 'Pay later payment' : 'Bill'} ${billNo(s.number)}'),
                       subtitle: Text([
                         _when(s.createdAt),
                         _payLabel(s),
@@ -298,7 +298,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                         ListTile(
                           key: Key('other-sale-${b.sale.id}'),
                           leading: const Icon(Icons.point_of_sale_outlined),
-                          title: Text('Bill ${b.sale.number} · ${b.tillName ?? 'another till'}'),
+                          title: Text('Bill ${billNo(b.sale.number)} · ${b.tillName ?? 'another till'}'),
                           subtitle: Text([_when(b.sale.createdAt), if (b.sale.staffName != null) 'served by ${b.sale.staffName}'].join(' · ')),
                           trailing: Text(formatCents(b.sale.totalCents), style: t.titleMedium),
                           onTap: () => Navigator.of(context).push(MaterialPageRoute(
@@ -382,7 +382,7 @@ class _SaleDetailScreenState extends State<SaleDetailScreen> {
     final receipt = widget.services.receipts.build(s, originalNumber: _originalNumber);
     final returnedAny = _returned.values.any((q) => q > 0);
     return Scaffold(
-      appBar: AppBar(title: Text('${s.isRefund ? 'Refund' : 'Bill'} ${s.number}')),
+      appBar: AppBar(title: Text('${s.isRefund ? 'Refund' : 'Bill'} ${billNo(s.number)}')),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
