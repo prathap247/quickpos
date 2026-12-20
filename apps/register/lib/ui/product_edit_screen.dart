@@ -34,6 +34,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
   late final _reorder = TextEditingController(text: p?.reorderAt?.toString() ?? '');
   late bool _gstFree = p?.gstFree ?? false;
   late bool _ageRestricted = p?.ageRestricted ?? false;
+  late bool _openPrice = p?.openPrice ?? false;
   late bool _byWeight = p?.soldByWeight ?? false;
   late final _packOf = TextEditingController();
   late final _packUnits = TextEditingController(text: p?.packUnits?.toString() ?? '');
@@ -129,7 +130,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       id: id,
       name: _name.text.trim(),
       barcodes: _codes,
-      priceCents: parseDollars(_price.text)!,
+      priceCents: parseDollars(_price.text) ?? 0,
       costCents: parseDollars(_cost.text) ?? 0,
       memberPriceCents: _member.text.trim().isEmpty ? null : parseDollars(_member.text),
       gstFree: _gstFree,
@@ -139,6 +140,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       soldByWeight: packOf == null && _byWeight,
       packOfId: packOf,
       packUnits: packOf == null ? null : int.tryParse(_packUnits.text.trim()),
+      openPrice: _openPrice && packOf == null && !_byWeight,
     );
     await widget.repo.upsertAll([product]);
     if (mounted) Navigator.of(context).pop(product);
@@ -217,7 +219,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         decoration: InputDecoration(
                             labelText: _byWeight ? 'Price per kg (inc GST)' : 'Sell price (inc GST)', prefixText: '\$'),
-                        validator: (v) => _money(v, required: true),
+                        validator: (v) => _money(v, required: !_openPrice),
                       ),
                     ),
                   ]),
@@ -291,6 +293,15 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
                       ),
                     ]),
                   ],
+                  SwitchListTile(
+                    key: const Key('edit-open-price'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Department key: price typed at the till'),
+                    subtitle: const Text('For items with no barcode, like "Fruit & veg", "Deli" or "Bag". '
+                        'Shows as a button on the sale screen; no stock is kept.'),
+                    value: _openPrice,
+                    onChanged: (v) => setState(() => _openPrice = v),
+                  ),
                   SwitchListTile(
                     key: const Key('edit-age-restricted'),
                     contentPadding: EdgeInsets.zero,

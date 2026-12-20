@@ -107,6 +107,9 @@ void main() {
     // Machine time zone varies.
     json['createdAt'] = '2026-12-12T09:30:00.000+11:00';
     json['startedAt'] = '2026-12-12T09:29:15.000+11:00';
+    // Random for every bill.
+    expect(json['receiptKey'], matches(RegExp(r'^[a-z2-9]{16}$')));
+    json['receiptKey'] = 'k7m2p9q4r8s3t6v5';
     final example = jsonDecode(
         File('../../packages/core-spec/sync-sale.example.json').readAsStringSync());
     expect(jsonDecode(jsonEncode(json)), example);

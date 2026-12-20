@@ -13,6 +13,16 @@ const drawerOnPaySetting = 'drawer_open_on';
 /// only when the cashier taps Print receipt.
 const printReceiptsSetting = 'print_receipts';
 
+/// Setting key: most EFTPOS cash out per card payment, in cents; 0 is off.
+const cashOutMaxSetting = 'cash_out_max';
+const defaultCashOutMax = 20000;
+
+/// Setting key: the Linkly pairing (LinklySettings JSON).
+const linklySetting = 'linkly';
+
+/// Setting key: 'on' serves the customer display on this till's network.
+const customerDisplaySetting = 'customer_display';
+
 abstract class SettingsRepository {
   Future<String?> get(String key);
   Future<void> set(String key, String? value);

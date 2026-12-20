@@ -16,7 +16,9 @@ dependencies:
   http: ^1.7.0
   image: ^4.3.0
   material_ui: ^1.1.0
+  mobile_scanner: ^7.5.1
   path: ^1.9.1
+  qr: ^4.0.1
   sqflite: ^2.4.7
   sqflite_common_ffi: ^2.4.8
   uuid: ^4.7.0

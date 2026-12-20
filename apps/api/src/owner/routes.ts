@@ -14,7 +14,10 @@ import { orderRoutes } from './orders.js';
 import { reportRoutes } from './reports.js';
 import { stockRoutes } from './stock.js';
 import { todayRoutes } from './today.js';
+import { extraRoutes } from './extras.js';
+import { askRoutes } from './ask.js';
 import type { Mailer } from '../alerts/email.js';
+import type { AskModel } from './ask.js';
 
 /**
  * Owner web page: GET /owner. Plain server-rendered HTML, no scripts.
@@ -96,7 +99,7 @@ const FONTS = new Map<string, Buffer>(
 const DateParam = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 export const ownerRoutes =
-  (pool: pg.Pool, mail: { mailer?: Mailer; publicUrl?: string } = {}): FastifyPluginAsync =>
+  (pool: pg.Pool, mail: { mailer?: Mailer; publicUrl?: string; ask?: AskModel } = {}): FastifyPluginAsync =>
   async (app) => {
     const limiter = new LoginLimiter();
 
@@ -200,10 +203,12 @@ export const ownerRoutes =
 
     app.register(backOfficeRoutes(pool));
     app.register(reportRoutes(pool));
-    app.register(orderRoutes(pool));
+    app.register(orderRoutes(pool, mail));
     app.register(shopRoutes(pool));
     app.register(stockRoutes(pool, mail));
     app.register(todayRoutes(pool));
+    app.register(extraRoutes(pool));
+    app.register(askRoutes(pool, { ask: mail.ask }));
 
     app.post('/owner/devices/:id/block', async (req, reply) => {
       const o = await owner(req);
@@ -227,6 +232,9 @@ const NAV = [
   ['members', '/owner/members', 'Members'],
   ['reports', '/owner/reports', 'Reports'],
   ['orders', '/owner/orders', 'Orders'],
+  ['cards', '/owner/cards', 'Gift cards & ID'],
+  ['tills', '/owner/tills', 'Till settings'],
+  ['ask', '/owner/ask', 'Ask'],
 ] as const;
 export type NavItem = (typeof NAV)[number][0];
 
@@ -262,12 +270,12 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
       args,
     ),
     pool.query<{ tender: string; total: string; n: string }>(
-      `SELECT p.tender, sum(p.amount_cents) AS total, count(*) AS n
+      `SELECT CASE WHEN p.cash_out THEN 'cashout' ELSE p.tender END AS tender, sum(p.amount_cents) AS total, count(*) AS n
          FROM payments p JOIN sales s ON s.id = p.sale_id
         WHERE s.store_id = $1 AND s.status <> 'voided'
           AND s.created_at >= ($2::date)::timestamp AT TIME ZONE $3
           AND s.created_at < ($2::date + 1)::timestamp AT TIME ZONE $3
-        GROUP BY p.tender ORDER BY total DESC`,
+        GROUP BY 1 ORDER BY total DESC`,
       args,
     ),
     pool.query<{ id: string; at: string; status: string; total_cents: string; register_id: string; bill_number: number | null; lines: { name: string; quantity: number; unit_price_cents: number }[]; tenders: string | null }>(
@@ -306,7 +314,10 @@ async function dashboard(pool: pg.Pool, o: Owner, date?: string): Promise<string
 
   const t = totals.rows[0]!;
   const tile = (label: string, value: string) => `<div class="tile"><b>${value}</b><span>${esc(label)}</span></div>`;
-  const tenderLabel: Record<string, string> = { cash: 'Cash', card: 'Card', transfer: 'Bank transfer', ubereats: 'Uber Eats', doordash: 'DoorDash' };
+  const tenderLabel: Record<string, string> = {
+    cash: 'Cash', card: 'Card', transfer: 'Bank transfer', ubereats: 'Uber Eats', doordash: 'DoorDash',
+    giftcard: 'Gift card / store credit', cashout: 'EFTPOS cash out (from the drawer)',
+  };
 
   const saleRows = sales.rows
     .map((s) => {

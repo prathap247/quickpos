@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../domain/gift_card.dart';
 import '../domain/member.dart';
 import '../domain/offer.dart';
 import '../domain/sale.dart';
@@ -137,6 +138,7 @@ class ApiClient {
         'member' => _send('PUT', '/v1/members', body: {'members': items}),
         'offer' => _send('PUT', '/v1/offers', body: {'offers': items}),
         'settlement' => _send('POST', '/v1/sync/settlements', body: {'settlements': items}),
+        'refusal' => _send('POST', '/v1/sync/refusals', body: {'refusals': items}),
         _ => throw ApiException('unknown outbox kind $kind', status: 400),
       };
 
@@ -177,5 +179,67 @@ class ApiClient {
     ];
   }
 
+  /// A gift card's balance; exists is false for a code the store never issued.
+  Future<GiftCardBalance> giftCard(String code) async {
+    final j = await _send('GET', '/v1/giftcards/${Uri.encodeComponent(code)}');
+    return GiftCardBalance(code, (j['balanceCents'] as num?)?.toInt() ?? 0, exists: j['exists'] == true);
+  }
+
+  /// What the owner set for every till on the owner site, and when (both
+  /// null when never set there).
+  Future<(Map<String, dynamic>?, String?)> tillSettings() async {
+    final j = await _send('GET', '/v1/store/till-settings');
+    return (j['settings'] as Map<String, dynamic>?, j['updatedAt'] as String?);
+  }
+
+  /// Purchase orders waiting for their delivery.
+  Future<List<OpenOrder>> openOrders() async {
+    final j = await _send('GET', '/v1/orders/open');
+    return [for (final o in (j['orders'] as List? ?? const [])) OpenOrder.fromJson(o as Map<String, dynamic>)];
+  }
+
+  /// Books a delivery in: units received per order line.
+  Future<void> receiveOrder(String orderId, Map<String, int> received, {String? staffName}) async {
+    await _send('POST', '/v1/orders/${Uri.encodeComponent(orderId)}/receive', body: {
+      'lines': [for (final e in received.entries) {'lineId': e.key, 'quantity': e.value}],
+      'staffName': staffName,
+    });
+  }
+
   void close() => _http.close();
+}
+
+/// A purchase order sent to a supplier and not yet received.
+class OpenOrder {
+  const OpenOrder({required this.id, required this.number, required this.supplier, this.orderedOn, required this.lines});
+  final String id;
+  final int number;
+  final String supplier;
+  final String? orderedOn;
+  final List<OpenOrderLine> lines;
+
+  factory OpenOrder.fromJson(Map<String, dynamic> j) => OpenOrder(
+        id: '${j['id']}',
+        number: (j['number'] as num).toInt(),
+        supplier: j['supplier'] as String? ?? '',
+        orderedOn: j['orderedOn'] as String?,
+        lines: [for (final l in (j['lines'] as List? ?? const [])) OpenOrderLine.fromJson(l as Map<String, dynamic>)],
+      );
+}
+
+class OpenOrderLine {
+  const OpenOrderLine({required this.lineId, required this.productId, required this.name, required this.quantity, this.barcodes = const []});
+  final String lineId;
+  final String productId;
+  final String name;
+  final int quantity;
+  final List<String> barcodes;
+
+  factory OpenOrderLine.fromJson(Map<String, dynamic> j) => OpenOrderLine(
+        lineId: '${j['lineId']}',
+        productId: j['productId'] as String,
+        name: j['name'] as String? ?? '',
+        quantity: (j['quantity'] as num).toInt(),
+        barcodes: [for (final b in (j['barcodes'] as List? ?? const [])) '$b'],
+      );
 }

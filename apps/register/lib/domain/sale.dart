@@ -9,7 +9,11 @@ enum Tender {
   card('Card'),
   transfer('Bank transfer'),
   ubereats('Uber Eats'),
-  doordash('DoorDash');
+  doordash('DoorDash'),
+
+  /// A gift card or store credit, by its code. The balance is kept on the
+  /// server, so it needs the internet.
+  giftcard('Gift card');
 
   const Tender(this.label);
   final String label;
@@ -26,10 +30,17 @@ class SalePayment {
     this.cardLabel,
     this.moto = false,
     this.confirmedManually = false,
+    this.cashOut = false,
   });
 
   final String id;
   final Tender tender;
+
+  /// EFTPOS cash out: cash handed to the customer from the drawer and
+  /// charged to their card. Saved as a cash payment of minus that amount
+  /// beside the card payment that includes it, so the payments still add
+  /// up to the bill and the drawer count stays right.
+  final bool cashOut;
 
   /// Amount applied to the sale (for cash, the rounded amount due).
   final int amountCents;
@@ -51,6 +62,13 @@ class SalePayment {
   final bool confirmedManually;
 
   bool get inDrawer => tender == Tender.cash;
+
+  /// How the payment reads on receipts and screens.
+  String get label => cashOut
+      ? 'Cash out'
+      : tender == Tender.card && cardLabel != null
+          ? cardLabel!
+          : tender.label;
 }
 
 class SaleLineRecord {
@@ -68,6 +86,7 @@ class SaleLineRecord {
     this.weightGrams,
     this.stockProductId,
     this.stockQuantity,
+    this.giftCardCode,
   });
 
   /// The records for one basket line. A multi-buy discount is spread over
@@ -86,11 +105,14 @@ class SaleLineRecord {
           priceNote: note,
           weightGrams: l.weightGrams,
           stockProductId: l.stockProductId == l.productId ? null : l.stockProductId,
-          stockQuantity: l.isWeighed
-              ? l.weightGrams! * qty
-              : l.stockUnitsEach == 1
-                  ? null
-                  : qty * l.stockUnitsEach,
+          stockQuantity: !l.tracksStock
+              ? 0
+              : l.isWeighed
+                  ? l.weightGrams! * qty
+                  : l.stockUnitsEach == 1
+                      ? null
+                      : qty * l.stockUnitsEach,
+          giftCardCode: l.giftCardCode,
         );
     final note = l.priceOverridden || l.notePrivate ? null : l.priceNote;
     if (l.dealDiscountCents <= 0) return [rec(l.quantity, l.unitPriceCents, note)];
@@ -126,6 +148,9 @@ class SaleLineRecord {
   final String? stockProductId;
   final int? stockQuantity;
 
+  /// A gift card sold or topped up on this line: its code.
+  final String? giftCardCode;
+
   String get stockProduct => stockProductId ?? productId;
   int get stockQty => stockQuantity ?? quantity;
 
@@ -133,6 +158,15 @@ class SaleLineRecord {
 }
 
 enum SaleStatus { completed, refund }
+
+/// How the cashier checked a customer is 18 or over.
+enum AgeCheck {
+  id('Checked ID'),
+  over25('Clearly over 25');
+
+  const AgeCheck(this.label);
+  final String label;
+}
 
 /// A finished sale, as saved on the register and sent to the API.
 /// Nothing in it changes after it is saved; refunds are new sales.
@@ -157,9 +191,18 @@ class CompletedSale {
     this.staffId,
     this.staffName,
     this.startedAt,
+    this.ageCheck,
+    this.receiptKey,
   });
 
   final String id;
+
+  /// How 18+ was checked: [AgeCheck.name] ('id' or 'over25').
+  final String? ageCheck;
+
+  /// Random key for the customer's receipt link (QR code), so the link
+  /// can't be guessed from the bill id.
+  final String? receiptKey;
 
   /// Who served the customer, and when the first item was scanned.
   final String? staffId;
@@ -208,6 +251,8 @@ class CompletedSale {
         if (approvedBy != null) 'approvedBy': approvedBy,
         if (memberId != null) 'memberId': memberId,
         if (ageVerified) 'ageVerified': true,
+        if (ageCheck != null) 'ageCheck': ageCheck,
+        if (receiptKey != null) 'receiptKey': receiptKey,
         if (staffId != null) 'staffId': staffId,
         if (staffName != null) 'staffName': staffName,
         if (startedAt != null) 'startedAt': _isoWithOffset(startedAt!),
@@ -229,6 +274,7 @@ class CompletedSale {
               if (l.weightGrams != null) 'weightGrams': l.weightGrams,
               if (l.stockProductId != null) 'stockProductId': l.stockProductId,
               if (l.stockQuantity != null) 'stockQuantity': l.stockQuantity,
+              if (l.giftCardCode != null) 'giftCardCode': l.giftCardCode,
             }
         ],
         'payments': [
@@ -241,6 +287,7 @@ class CompletedSale {
               if (p.cardLabel != null) 'cardLabel': p.cardLabel,
               if (p.moto) 'moto': true,
               if (p.confirmedManually) 'confirmedManually': true,
+              if (p.cashOut) 'cashOut': true,
             }
         ],
       };
@@ -260,6 +307,7 @@ class CompletedSale {
       createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
       memberId: j['memberId'] as String?,
       ageVerified: j['ageVerified'] == true,
+      ageCheck: j['ageCheck'] as String?,
       staffName: j['staffName'] as String?,
       roundingCents: i(j['roundingCents']),
       totalCents: i(j['totalCents']),
@@ -279,6 +327,7 @@ class CompletedSale {
             weightGrams: (l['weightGrams'] as num?)?.toInt(),
             stockProductId: l['stockProductId'] as String?,
             stockQuantity: (l['stockQuantity'] as num?)?.toInt(),
+            giftCardCode: l['giftCardCode'] as String?,
           )
       ],
       payments: [
@@ -291,10 +340,14 @@ class CompletedSale {
             cardLabel: p['cardLabel'] as String?,
             moto: p['moto'] == true,
             confirmedManually: p['confirmedManually'] == true,
+            cashOut: p['cashOut'] == true,
           )
       ],
     );
   }
+
+  /// Cash handed out on card (EFTPOS cash out), as a positive amount.
+  int get cashOutCents => -payments.where((p) => p.cashOut).fold(0, (s, p) => s + p.amountCents);
 
   static String _isoWithOffset(DateTime t) {
     final local = t.toLocal();

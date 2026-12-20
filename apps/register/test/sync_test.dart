@@ -88,6 +88,8 @@ class FakeApi {
     switch ('${req.method} $path') {
       case 'GET /health':
         return ok({'ok': true});
+      case 'GET /v1/store/till-settings':
+        return ok({'settings': null, 'updatedAt': null});
       case 'GET /v1/sales/lookup':
         return ok({'sales': [
           {

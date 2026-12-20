@@ -64,6 +64,30 @@ class PaymentPlan {
   /// What [roundOff] took off so far.
   int manualRoundOffCents = 0;
 
+  /// A card payment of [card]'s amount for the bill plus [cashOutCents]
+  /// handed over from the drawer. Saves the card for the full amount
+  /// charged and a cash payment of minus the cash out.
+  void addCardWithCashOut(SalePayment card, {required String cashOutId, required int cashOutCents}) {
+    if (card.tender != Tender.card) throw ArgumentError('cash out needs a card payment');
+    if (cashOutCents <= 0) {
+      add(card);
+      return;
+    }
+    if (card.amountCents <= 0 || card.amountCents > remainingCents) {
+      throw ArgumentError.value(card.amountCents, 'amountCents', 'must be 1..$remainingCents');
+    }
+    payments.add(SalePayment(
+      id: card.id,
+      tender: Tender.card,
+      amountCents: card.amountCents + cashOutCents,
+      reference: card.reference,
+      cardLabel: card.cardLabel,
+      moto: card.moto,
+      confirmedManually: card.confirmedManually,
+    ));
+    payments.add(SalePayment(id: cashOutId, tender: Tender.cash, amountCents: -cashOutCents, cashOut: true));
+  }
+
   /// Card, bank transfer or delivery platform, for at most what is left.
   SalePayment add(SalePayment p) {
     if (p.tender == Tender.cash) throw ArgumentError('use addCash');

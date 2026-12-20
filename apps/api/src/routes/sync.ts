@@ -6,6 +6,9 @@ import { storeId } from './store.js';
 
 const int = z.number().int();
 
+/** A gift card or store credit code, as the till tidies it. */
+export const giftCardCode = z.string().regex(/^[A-Z0-9]{6,32}$/);
+
 const SaleLine = z.object({
   id: z.string().min(1).max(64),
   productId: z.string().min(1).max(64),
@@ -23,16 +26,20 @@ const SaleLine = z.object({
   /** What the line moves in stock when not its own product and quantity: a pack's single, grams. Same sign as quantity. */
   stockProductId: z.string().min(1).max(64).nullish(),
   stockQuantity: int.min(-10_000_000).max(10_000_000).nullish(),
+  /** Selling a gift card (or topping one up): its code. The line's amount goes onto the card. */
+  giftCardCode: giftCardCode.nullish(),
 });
 
 const Payment = z.object({
   id: z.string().min(1).max(64),
-  tender: z.enum(['cash', 'card', 'transfer', 'ubereats', 'doordash']),
+  tender: z.enum(['cash', 'card', 'transfer', 'ubereats', 'doordash', 'giftcard']),
   amountCents: int,
   reference: z.string().max(200).nullish(),
   cardLabel: z.string().max(40).nullish(),
   moto: z.boolean().default(false),
   confirmedManually: z.boolean().default(false),
+  /** EFTPOS cash out: a cash payment of minus the cash handed over, beside the card payment that includes it. */
+  cashOut: z.boolean().default(false),
 });
 
 export const SaleInput = z.object({
@@ -56,6 +63,10 @@ export const SaleInput = z.object({
   staffId: z.string().max(64).nullish(),
   staffName: z.string().max(100).nullish(),
   startedAt: z.iso.datetime({ offset: true }).nullish(),
+  /** How 18+ was checked: photo ID, or clearly over 25. */
+  ageCheck: z.enum(['id', 'over25']).nullish(),
+  /** Random key in the customer's receipt link. */
+  receiptKey: z.string().regex(/^[a-z0-9]{12,32}$/).nullish(),
 });
 export type SaleInput = z.infer<typeof SaleInput>;
 
@@ -79,6 +90,26 @@ export const ShiftInput = z.object({
   note: z.string().max(1000).nullish(),
 });
 export type ShiftInput = z.infer<typeof ShiftInput>;
+
+/** Puts money on (+) or takes it off (-) a gift card, creating the card the first time. Idempotent on [id]. */
+async function giftCardMove(
+  client: pg.PoolClient, store: string, code: string, id: string, amountCents: number, saleId: string, at: string,
+) {
+  await client.query(`INSERT INTO gift_cards (store_id, code) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [store, code]);
+  await client.query(
+    `INSERT INTO gift_card_moves (id, store_id, code, amount_cents, sale_id, created_at)
+     VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`,
+    [id, store, code, amountCents, saleId, at],
+  );
+}
+
+const AgeRefusalInput = z.object({
+  id: z.string().min(1).max(64),
+  registerId: z.string().min(1).max(64),
+  item: z.string().trim().min(1).max(200),
+  staffName: z.string().max(100).nullish(),
+  createdAt: z.iso.datetime({ offset: true }),
+});
 
 export const syncRoutes =
   (pool: pg.Pool): FastifyPluginAsync =>
@@ -105,11 +136,12 @@ export const syncRoutes =
           const ins = await client.query(
             `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at,
                                 original_sale_id, approved_by, member_id, age_verified, bill_number,
-                                staff_id, staff_name, started_at, device_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON CONFLICT (id) DO NOTHING`,
+                                staff_id, staff_name, started_at, device_id, age_check, receipt_key)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT (id) DO NOTHING`,
             [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt,
              s.originalSaleId ?? null, s.approvedBy ?? null, s.memberId ?? null, s.ageVerified, s.number ?? null,
-             s.staffId ?? null, s.staffName ?? null, s.startedAt ?? null, req.deviceId || null],
+             s.staffId ?? null, s.staffName ?? null, s.startedAt ?? null, req.deviceId || null,
+             s.ageVerified ? (s.ageCheck ?? null) : null, s.receiptKey ?? null],
           );
           if (ins.rowCount === 0) {
             duplicates.push(s.id);
@@ -118,13 +150,18 @@ export const syncRoutes =
           for (const l of s.lines) {
             await client.query(
               `INSERT INTO sale_lines (id, sale_id, product_id, name, quantity, unit_price_cents, shelf_price_cents, cost_cents, gst_free,
-                                       original_line_id, price_note, weight_grams, stock_product_id, stock_quantity)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+                                       original_line_id, price_note, weight_grams, stock_product_id, stock_quantity,
+                                       gift_card_code)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
               [l.id, s.id, l.productId, l.name, l.quantity, l.unitPriceCents, l.shelfPriceCents, l.costCents, l.gstFree,
                l.originalLineId ?? null, l.priceNote ?? null, l.weightGrams ?? null, l.stockProductId ?? null,
-               l.stockQuantity ?? null],
+               l.stockQuantity ?? null, l.giftCardCode ?? null],
             );
-            if (s.status !== 'voided') {
+            if (l.giftCardCode && s.status === 'completed') {
+              await giftCardMove(client, store, l.giftCardCode, l.id, l.unitPriceCents * l.quantity, s.id, s.createdAt);
+            }
+            // Department keys and gift cards keep no stock (the till sends 0).
+            if (s.status !== 'voided' && (l.stockQuantity ?? l.quantity) !== 0) {
               // Stock moves only for products this store knows about.
               await client.query(
                 `INSERT INTO stock_movements (store_id, product_id, quantity, reason, ref_id)
@@ -135,11 +172,17 @@ export const syncRoutes =
           }
           for (const p of s.payments) {
             await client.query(
-              `INSERT INTO payments (id, sale_id, tender, amount_cents, in_drawer, reference, card_label, moto, confirmed_manually)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+              `INSERT INTO payments (id, sale_id, tender, amount_cents, in_drawer, reference, card_label, moto, confirmed_manually,
+                                     cash_out)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
               [p.id, s.id, p.tender, p.amountCents, p.tender === 'cash', p.reference ?? null,
-               p.cardLabel ?? null, p.moto, p.confirmedManually],
+               p.cardLabel ?? null, p.moto, p.confirmedManually, p.tender === 'cash' && p.cashOut],
             );
+            // Spending takes money off the card; a refund to store credit puts it on (its amount is negative).
+            if (p.tender === 'giftcard' && p.reference) {
+              const code = giftCardCode.safeParse(p.reference);
+              if (code.success) await giftCardMove(client, store, code.data, p.id, -p.amountCents, s.id, s.createdAt);
+            }
           }
           accepted.push(s.id);
         }
@@ -170,7 +213,7 @@ export const syncRoutes =
       const r = await pool.query<{ sale: Record<string, unknown> }>(
         `SELECT json_build_object(
             'id', s.id, 'registerId', s.register_id, 'shiftId', s.shift_id, 'status', s.status, 'number', s.bill_number,
-            'memberId', s.member_id, 'ageVerified', s.age_verified, 'staffName', s.staff_name,
+            'memberId', s.member_id, 'ageVerified', s.age_verified, 'ageCheck', s.age_check, 'staffName', s.staff_name,
             'createdAt', to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             'roundingCents', s.rounding_cents, 'totalCents', s.total_cents, 'gstCents', s.gst_cents,
             'tillName', d.name,
@@ -178,11 +221,13 @@ export const syncRoutes =
                 'id', l.id, 'productId', l.product_id, 'name', l.name, 'quantity', l.quantity,
                 'unitPriceCents', l.unit_price_cents, 'shelfPriceCents', l.shelf_price_cents, 'costCents', l.cost_cents,
                 'gstFree', l.gst_free, 'priceNote', l.price_note, 'weightGrams', l.weight_grams,
-                'stockProductId', l.stock_product_id, 'stockQuantity', l.stock_quantity) ORDER BY l.id), '[]')
+                'stockProductId', l.stock_product_id, 'stockQuantity', l.stock_quantity,
+                'giftCardCode', l.gift_card_code) ORDER BY l.id), '[]')
               FROM sale_lines l WHERE l.sale_id = s.id),
             'payments', (SELECT coalesce(json_agg(json_build_object(
                 'id', p.id, 'tender', p.tender, 'amountCents', p.amount_cents, 'reference', p.reference,
-                'cardLabel', p.card_label, 'moto', p.moto, 'confirmedManually', p.confirmed_manually) ORDER BY p.id), '[]')
+                'cardLabel', p.card_label, 'moto', p.moto, 'confirmedManually', p.confirmed_manually,
+                'cashOut', p.cash_out) ORDER BY p.id), '[]')
               FROM payments p WHERE p.sale_id = s.id),
             'returned', (SELECT coalesce(json_object_agg(x.line_id, x.qty), '{}') FROM (
                 SELECT rl.original_line_id AS line_id, sum(-rl.quantity)::int AS qty
@@ -198,6 +243,43 @@ export const syncRoutes =
         [store, q.data.number, q.data.excludeRegister ?? null],
       );
       return { sales: r.rows.map((x) => x.sale) };
+    });
+
+    /**
+     * POST /v1/sync/refusals — 18+ sales refused at the till (liquor licence records).
+     * Idempotent on id.
+     */
+    app.post('/sync/refusals', async (req, reply) => {
+      const store = storeId(req, reply);
+      if (!store) return;
+      const body = z.object({ refusals: z.array(AgeRefusalInput).min(1).max(200) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: z.prettifyError(body.error) });
+      for (const r of body.data.refusals) {
+        await pool.query(
+          `INSERT INTO age_refusals (id, store_id, register_id, item, staff_name, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`,
+          [r.id, store, r.registerId, r.item, r.staffName ?? null, r.createdAt],
+        );
+      }
+      return { accepted: body.data.refusals.map((r) => r.id) };
+    });
+
+    /**
+     * GET /v1/giftcards/:code — the balance on a gift card or store credit.
+     * exists is false for a code this store never issued.
+     */
+    app.get('/giftcards/:code', async (req, reply) => {
+      const store = storeId(req, reply);
+      if (!store) return;
+      const code = giftCardCode.safeParse((req.params as { code: string }).code.toUpperCase());
+      if (!code.success) return reply.code(400).send({ error: 'Not a gift card code' });
+      const r = await pool.query<{ exists: boolean; balance: string }>(
+        `SELECT EXISTS (SELECT 1 FROM gift_cards WHERE store_id = $1 AND code = $2) AS exists,
+                COALESCE((SELECT sum(amount_cents) FROM gift_card_moves WHERE store_id = $1 AND code = $2), 0) AS balance`,
+        [store, code.data],
+      );
+      const row = r.rows[0]!;
+      return { code: code.data, exists: row.exists, balanceCents: Number(row.balance) };
     });
 
     /**

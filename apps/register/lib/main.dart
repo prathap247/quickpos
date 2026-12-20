@@ -19,6 +19,7 @@ import 'domain/checkout.dart';
 import 'domain/staff.dart';
 import 'domain/store.dart';
 import 'hardware/hardware.dart';
+import 'hardware/display_server_io.dart';
 import 'hardware/network_printer.dart';
 import 'services.dart';
 import 'sync/sync_service.dart';
@@ -70,14 +71,16 @@ Future<void> _start() async {
   final settings = SqliteSettingsRepository(db);
   final printer = NetworkPrinter(await settings.printer());
   final cardMode = await settings.get('card_machine');
+  final linkly = LinklyCloudTerminal(LinklySettings.fromJson(await settings.get(linklySetting)));
   final terminal = SwitchableTerminal(
-      CardMachineMode.values.where((m) => m.name == cardMode).firstOrNull ?? CardMachineMode.standalone);
-  runApp(QuickPosApp(
-    services: RegisterServices(
+      CardMachineMode.values.where((m) => m.name == cardMode).firstOrNull ?? CardMachineMode.standalone,
+      linkly: linkly);
+  final display = await settings.get(customerDisplaySetting) == 'on' ? await startLocalDisplay() : null;
+  final services = RegisterServices(
       products: products,
       sales: SqliteSaleRepository(db),
       checkout: Checkout(registerId: registerId),
-      hardware: HardwareKit(printer: printer, drawer: printer, terminal: terminal),
+      hardware: HardwareKit(printer: printer, drawer: printer, terminal: terminal, display: display),
       staff: staff,
       shifts: SqliteShiftRepository(db),
       sync: sync,
@@ -88,6 +91,8 @@ Future<void> _start() async {
       settings: settings,
       settlements: SqliteSettlementRepository(db),
       store: await settings.store() ?? demoStore,
-    ),
-  ));
+    );
+  // Store details changed on the owner site reach this till's receipts.
+  sync.onStoreDetails = (store) => services.store = store;
+  runApp(QuickPosApp(services: services));
 }

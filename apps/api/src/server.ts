@@ -2,6 +2,7 @@ import { buildApp } from './app.js';
 import { createPool } from './db/pool.js';
 import { migrate } from './db/migrate.js';
 import { mailerFromEnv } from './alerts/email.js';
+import { askFromEnv } from './owner/ask.js';
 import { startAlertScheduler } from './alerts/low-stock.js';
 
 // Log and keep serving: one failed background task must not take every till offline.
@@ -13,7 +14,7 @@ const mailer = mailerFromEnv();
 // Railway sets RAILWAY_PUBLIC_DOMAIN; elsewhere set PUBLIC_URL for links in emails.
 const publicUrl =
   process.env.PUBLIC_URL?.trim() || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : undefined);
-const app = buildApp({ pool, trustProxy: process.env.TRUST_PROXY === 'true', mailer, publicUrl });
+const app = buildApp({ pool, trustProxy: process.env.TRUST_PROXY === 'true', mailer, publicUrl, ask: askFromEnv() });
 const port = Number(process.env.PORT ?? 3000);
 await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
 const stopAlerts = mailer ? startAlertScheduler(pool, mailer, app.log, publicUrl) : undefined;

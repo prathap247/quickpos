@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../domain/fuzzy.dart';
 import '../domain/product.dart';
 import 'product_repository.dart';
 
@@ -32,6 +33,7 @@ class SqliteProductRepository implements ProductRepository {
         soldByWeight: (r['sold_by_weight'] as int? ?? 0) == 1,
         packOfId: r['pack_of'] as String?,
         packUnits: r['pack_units'] as int?,
+        openPrice: (r['open_price'] as int? ?? 0) == 1,
       );
 
   @override
@@ -71,7 +73,15 @@ class SqliteProductRepository implements ProductRepository {
       'ORDER BY p.name COLLATE NOCASE LIMIT ?',
       [...words.map((w) => '%${esc(w)}%'), '${esc(q)}%', limit],
     );
-    return rows.map(_fromRow).toList();
+    if (rows.isNotEmpty || !RegExp('[A-Za-z]').hasMatch(q)) return rows.map(_fromRow).toList();
+    // Nothing matched exactly: forgive typos and missing spaces.
+    final all = await _db.rawQuery('SELECT id, name FROM products WHERE active = 1');
+    final ids = fuzzyMatch(q, {for (final r in all) r['id'] as String: r['name'] as String}, limit: limit);
+    if (ids.isEmpty) return const [];
+    final found = await _db.rawQuery(
+        '$_select WHERE p.active = 1 AND p.id IN (${List.filled(ids.length, '?').join(',')})', ids);
+    final byId = {for (final r in found) r['id'] as String: _fromRow(r)};
+    return [for (final id in ids) ?byId[id]];
   }
 
   @override
@@ -101,8 +111,8 @@ class SqliteProductRepository implements ProductRepository {
         batch.rawInsert(
           '''INSERT INTO products (id, name, price_cents, cost_cents,
                member_price_cents, gst_free, category, active, updated_at, reorder_at, age_restricted,
-               sold_by_weight, pack_of, pack_units)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+               sold_by_weight, pack_of, pack_units, open_price)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name,
                price_cents = excluded.price_cents,
                cost_cents = excluded.cost_cents,
@@ -111,7 +121,7 @@ class SqliteProductRepository implements ProductRepository {
                active = 1, updated_at = excluded.updated_at,
                reorder_at = excluded.reorder_at, age_restricted = excluded.age_restricted,
                sold_by_weight = excluded.sold_by_weight, pack_of = excluded.pack_of,
-               pack_units = excluded.pack_units''',
+               pack_units = excluded.pack_units, open_price = excluded.open_price''',
           [
             p.id, p.name, p.priceCents, p.costCents, p.memberPriceCents,
             p.gstFree ? 1 : 0, p.category,
@@ -121,6 +131,7 @@ class SqliteProductRepository implements ProductRepository {
             p.soldByWeight ? 1 : 0,
             p.isPack ? p.packOfId : null,
             p.isPack ? p.packUnits : null,
+            p.openPrice ? 1 : 0,
           ],
         );
         batch.delete('barcodes', where: 'product_id = ?', whereArgs: [p.id]);

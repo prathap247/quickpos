@@ -24,6 +24,8 @@ export const ProductInput = z.object({
   /** A pack of another product (a carton of singles). Left out keeps what the server has. */
   packOf: z.string().min(1).max(64).nullish(),
   packUnits: z.number().int().min(2).max(1000).nullish(),
+  /** A department key: the price is typed at the till; no stock kept. Left out keeps what the server has. */
+  openPrice: z.boolean().optional(),
 });
 export type ProductInput = z.infer<typeof ProductInput>;
 
@@ -41,6 +43,7 @@ interface ProductRow {
   sold_by_weight: boolean;
   pack_of: string | null;
   pack_units: number | null;
+  open_price: boolean;
   updated_at: Date;
   cursor: string;
   barcodes: string[];
@@ -60,6 +63,7 @@ const toJson = (r: ProductRow) => ({
   soldByWeight: r.sold_by_weight,
   packOf: r.pack_of,
   packUnits: r.pack_units,
+  openPrice: r.open_price,
   barcodes: r.barcodes,
   updatedAt: r.updated_at.toISOString(),
 });
@@ -88,9 +92,9 @@ export async function saveProduct(client: pg.PoolClient, store: string, p: Produ
   }
   await client.query(
     `INSERT INTO products (id, store_id, name, category, price_cents, cost_cents, member_price_cents, gst_free, active,
-                           reorder_at, age_restricted, sold_by_weight, pack_of, pack_units, updated_at)
+                           reorder_at, age_restricted, sold_by_weight, pack_of, pack_units, open_price, updated_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, COALESCE($12, false), COALESCE($13, false), $14,
-             CASE WHEN $14::text IS NULL THEN NULL ELSE $15::int END, clock_timestamp())
+             CASE WHEN $14::text IS NULL THEN NULL ELSE $15::int END, COALESCE($17, false), clock_timestamp())
      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category,
        price_cents = EXCLUDED.price_cents, cost_cents = EXCLUDED.cost_cents,
        member_price_cents = EXCLUDED.member_price_cents, gst_free = EXCLUDED.gst_free,
@@ -100,6 +104,7 @@ export async function saveProduct(client: pg.PoolClient, store: string, p: Produ
        sold_by_weight = COALESCE($13, products.sold_by_weight),
        pack_of = CASE WHEN $16 THEN EXCLUDED.pack_of ELSE products.pack_of END,
        pack_units = CASE WHEN $16 THEN EXCLUDED.pack_units ELSE products.pack_units END,
+       open_price = COALESCE($17, products.open_price),
        previous_cost_cents = CASE WHEN products.cost_cents <> EXCLUDED.cost_cents THEN products.cost_cents
                                   ELSE products.previous_cost_cents END,
        cost_changed_at = CASE WHEN products.cost_cents <> EXCLUDED.cost_cents THEN clock_timestamp()
@@ -107,7 +112,7 @@ export async function saveProduct(client: pg.PoolClient, store: string, p: Produ
        updated_at = clock_timestamp()`,
     [p.id, store, p.name, p.category ?? null, p.priceCents, p.costCents, p.memberPriceCents ?? null, p.gstFree, p.active,
      p.reorderAt ?? null, p.reorderAt !== undefined, p.ageRestricted ?? null, p.soldByWeight ?? null, packOf ?? null,
-     p.packUnits ?? null, packOf !== undefined],
+     p.packUnits ?? null, packOf !== undefined, p.openPrice ?? null],
   );
   await client.query('DELETE FROM barcodes WHERE product_id = $1', [p.id]);
   for (const code of new Set(p.barcodes)) {

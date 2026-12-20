@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../core/money.dart';
 import '../data/parked_sale_repository.dart';
+import '../data/sale_repository.dart';
 import '../data/settings_repository.dart';
 import '../domain/basket.dart';
 import '../domain/offer.dart';
@@ -26,6 +27,7 @@ import 'stock_screen.dart';
 import 'sync_screen.dart';
 import 'theme.dart';
 import 'problems.dart';
+import 'camera_scan.dart';
 
 /// The selling screen: search or scan on the left, basket on the right.
 /// On narrow screens (phones, portrait tablets) the basket sits below.
@@ -63,6 +65,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _paying = false;
   int? _multiplier;
   List<Product> _quickKeys = const [];
+  List<Product> _departments = const [];
+  List<String> _recent = const [];
+  DateTime? _doneShownUntil;
+  Timer? _displayTimer;
   Timer? _idle;
   Duration? _autoLock;
 
@@ -77,7 +83,112 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _countParked();
     _loadCategories();
     _loadQuickKeys();
+    _loadDepartments();
+    _loadRecent();
+    _basket.addListener(_publishBasket);
+    _publishBasket();
     _search('');
+  }
+
+  /// Department keys: products with the price typed at the till.
+  Future<void> _loadDepartments() async {
+    final all = await widget.services.products.search('', limit: 5000);
+    if (mounted) setState(() => _departments = [for (final p in all) if (p.openPrice) p]);
+  }
+
+  static const _recentKey = 'recent_searches';
+
+  Future<void> _loadRecent() async {
+    final raw = await widget.services.settings.get(_recentKey);
+    if (raw != null && mounted) setState(() => _recent = raw.split('\n').where((e) => e.isNotEmpty).toList());
+  }
+
+  /// Words typed to find a product the cashier then sold, newest first.
+  void _remember(String typed) {
+    final t = typed.trim();
+    if (t.length < 2 || RegExp(r'^[0-9]+$').hasMatch(t)) return;
+    final next = [t, ..._recent.where((r) => r.toLowerCase() != t.toLowerCase())].take(8).toList();
+    setState(() => _recent = next);
+    widget.services.settings.set(_recentKey, next.join('\n')).catchError((Object _) {});
+  }
+
+  void _useRecent(String q) {
+    _query.text = q;
+    _query.selection = TextSelection.collapsed(offset: q.length);
+    _search(q);
+    _queryFocus.requestFocus();
+  }
+
+  /// Phones and tablets without a scanner: read the barcode with the camera.
+  Future<void> _cameraScan() async {
+    final code = await scanWithCamera(context);
+    if (code != null && mounted) await _handleCode(code);
+    _queryFocus.requestFocus();
+  }
+
+  /// Keeps the customer display in step with the bill.
+  void _publishBasket() {
+    final svc = widget.services;
+    final until = _doneShownUntil;
+    if (_basket.isEmpty && until != null && svc.clock().isBefore(until)) return;
+    _doneShownUntil = null;
+    svc.hardware.display.show(DisplayState(
+      phase: _basket.isEmpty ? DisplayPhase.welcome : DisplayPhase.basket,
+      storeName: svc.store.name,
+      lines: [
+        for (final l in _basket.lines)
+          DisplayLine(l.name, l.quantity, l.totalCents,
+              note: l.dealNote ?? (l.notePrivate || l.priceNote == null ? null : l.priceNote)),
+      ],
+      totalCents: _basket.totalCents,
+      savingCents: _basket.savingCents,
+      memberName: _basket.member?.name,
+    ));
+  }
+
+  void _publishPaying(int leftCents) {
+    final svc = widget.services;
+    svc.hardware.display.show(DisplayState(
+      phase: DisplayPhase.paying,
+      storeName: svc.store.name,
+      lines: [for (final l in _basket.lines) DisplayLine(l.name, l.quantity, l.totalCents)],
+      totalCents: _basket.totalCents,
+      savingCents: _basket.savingCents,
+      memberName: _basket.member?.name,
+      leftCents: leftCents,
+    ));
+  }
+
+  /// The change and the receipt QR stay up for the customer for a while,
+  /// until the next item is scanned.
+  Future<String?> _publishDone(CompletedSale sale) async {
+    final svc = widget.services;
+    final url = await svc.sync?.receiptUrl(sale.id, sale.receiptKey);
+    _doneShownUntil = svc.clock().add(const Duration(seconds: 45));
+    svc.hardware.display.show(DisplayState(
+      phase: DisplayPhase.done,
+      storeName: svc.store.name,
+      totalCents: sale.totalCents,
+      changeCents: sale.changeCents,
+      cashOutCents: sale.cashOutCents,
+      receiptUrl: url,
+    ));
+    _displayTimer?.cancel();
+    _displayTimer = Timer(const Duration(seconds: 46), () {
+      if (mounted) _publishBasket();
+    });
+    return url;
+  }
+
+  /// Sells a gift card, or tops one up, as a line on this bill.
+  Future<void> _sellGiftCard() async {
+    if (widget.services.sync == null) {
+      tellCashier('Gift cards need this till connected to the server (Sync).', context: context);
+      return;
+    }
+    final r = await askGiftCardSale(context);
+    if (r != null) _basket.addGiftCard(r.code, r.amountCents);
+    _queryFocus.requestFocus();
   }
 
   /// The items sold most around this hour over the last four weeks.
@@ -177,7 +288,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           final lines = <BasketLine>[];
           for (final l in s.lines) {
             final p = await svc.products.byId(l.productId);
-            lines.add(p == null
+            lines.add(p == null || !l.tracksStock
                 ? l
                 : l.isWeighed
                     ? (BasketLine.weighed(l.lineId, p,
@@ -250,6 +361,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   void dispose() {
+    _basket.removeListener(_publishBasket);
+    _displayTimer?.cancel();
     _idle?.cancel();
     HardwareKeyboard.instance.removeHandler(_onKey);
     widget.services.offers.changed.removeListener(_loadOffers);
@@ -396,6 +509,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Future<void> _add(Product p, {ScaleLabel? label}) async {
+    _remember(_query.text);
+    if (p.openPrice) return _addDepartment(p);
     // "6×" typed before a scan adds six at once (not for weighed items).
     final times = p.soldByWeight ? 1 : (_multiplier ?? 1);
     if (_multiplier != null) setState(() => _multiplier = null);
@@ -425,9 +540,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _query.clear();
     _search('');
     if (p.ageRestricted && !_basket.ageVerified && mounted) {
-      final ok = await confirmAge(context, item: p.name, today: widget.services.clock());
+      final ok = await _checkAge(p.name);
       if (ok) {
-        _basket.ageVerified = true;
+        // already marked on the basket
       } else if (line.quantity > times) {
         _basket.setQuantity(line.lineId, line.quantity - times);
       } else {
@@ -435,6 +550,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
       }
     }
     _queryFocus.requestFocus();
+  }
+
+  /// A department key: type the price, then it goes on the bill.
+  Future<void> _addDepartment(Product p) async {
+    final times = _multiplier ?? 1;
+    if (_multiplier != null) setState(() => _multiplier = null);
+    final cents = await askOpenPrice(context, p);
+    _query.clear();
+    _search('');
+    if (cents == null || cents <= 0) return _queryFocus.requestFocus();
+    final line = _basket.addOpenPrice(p, cents);
+    if (times > 1) _basket.setQuantity(line.lineId, times);
+    if (p.ageRestricted && !_basket.ageVerified && mounted && !await _checkAge(p.name)) _basket.remove(line.lineId);
+    _queryFocus.requestFocus();
+  }
+
+  /// Asks for 18+; the answer goes on the bill, a refusal is logged.
+  Future<bool> _checkAge(String item) async {
+    final svc = widget.services;
+    final how = await confirmAge(context, item: item, today: svc.clock());
+    if (how != null) {
+      _basket.ageVerified = true;
+      _basket.ageCheck = how;
+      return true;
+    }
+    svc.sales
+        .logRefusal(AgeRefusal(
+            id: svc.newId(), registerId: svc.registerId, item: item, at: svc.clock(), staffName: widget.session?.staff.name))
+        .then((_) => svc.sync?.nudge())
+        .catchError((Object _) {});
+    return false;
   }
 
   void _setQuantity(BasketLine line, int quantity) {
@@ -476,8 +622,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (_basket.isEmpty || _paying) return;
     if (_basket.needsAgeCheck) {
       final item = _basket.lines.firstWhere((l) => l.ageRestricted).name;
-      if (!await confirmAge(context, item: item, today: widget.services.clock())) return;
-      _basket.ageVerified = true;
+      if (!await _checkAge(item)) return;
     }
     if (!mounted) return;
     final svc = widget.services;
@@ -486,6 +631,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     // Paper only when the customer asks, unless the shop prints every receipt.
     final printAll = await svc.settings.get(printReceiptsSetting) == 'always';
     Future<bool> printIt(ReceiptDocument r) => svc.hardware.tryPrint(r);
+    final cashOutMax = int.tryParse(await svc.settings.get(cashOutMaxSetting) ?? '') ?? defaultCashOutMax;
 
     if (openOnPay && !await svc.hardware.tryOpenDrawer() && mounted) tellCashier(drawerProblem, context: context);
     if (!mounted) return;
@@ -502,6 +648,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
             quick: quick,
             printed: printAll,
             onPrint: printIt,
+            cashOutMaxCents: cashOutMax,
+            giftCardBalance: svc.sync?.giftCardBalance,
+            onProgress: _publishPaying,
+            receiptUrl: _publishDone,
             onComplete: (plan) async {
               final s = svc.checkout.sale(_basket, plan,
                   number: await svc.sales.nextNumber(),
@@ -604,6 +754,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               await Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => ProductsScreen(services: widget.services)));
               _loadCategories();
+              _loadDepartments();
               _search(_query.text);
               _queryFocus.requestFocus();
             },
@@ -619,10 +770,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 _queryFocus.requestFocus();
               },
             ),
-          MoreMenu(services: widget.services, session: widget.session, onClosed: () {
-            _search(_query.text);
-            _queryFocus.requestFocus();
-          }),
+          MoreMenu(
+              services: widget.services,
+              session: widget.session,
+              onSellGiftCard: widget.services.sync == null ? null : _sellGiftCard,
+              onClosed: () {
+                _loadDepartments();
+                _search(_query.text);
+                _queryFocus.requestFocus();
+              }),
           if (widget.session != null) _staffMenu(widget.session!),
           Row(children: [
             // Phones have no room for the label; the switch keeps its tooltip.
@@ -651,6 +807,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
           onCategory: _pickCategory,
           quickKeys: _quickKeys,
           multiplier: _multiplier,
+          departments: _departments,
+          recent: _recent,
+          onRecent: _useRecent,
+          onCamera: cameraScanAvailable ? _cameraScan : null,
         );
         final basket = ListenableBuilder(
           listenable: _basket,
@@ -697,7 +857,21 @@ class _CataloguePane extends StatelessWidget {
     required this.onCategory,
     required this.quickKeys,
     required this.multiplier,
+    this.departments = const [],
+    this.recent = const [],
+    this.onRecent,
+    this.onCamera,
   });
+
+  /// Department keys (price typed at the till), always on show.
+  final List<Product> departments;
+
+  /// Recent searches, under the history button in the search box.
+  final List<String> recent;
+  final ValueChanged<String>? onRecent;
+
+  /// Scan with the camera; null where there is none.
+  final VoidCallback? onCamera;
 
   final TextEditingController query;
   final FocusNode focus;
@@ -727,6 +901,28 @@ class _CataloguePane extends StatelessWidget {
           textInputAction: TextInputAction.search,
           decoration: InputDecoration(
             prefixIcon: Icon(Icons.qr_code_scanner, color: scheme.onSurfaceVariant.withValues(alpha: 0.7)),
+            suffixIcon: recent.isEmpty && onCamera == null
+                ? null
+                : Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (recent.isNotEmpty)
+                      PopupMenuButton<String>(
+                        key: const Key('recent-searches'),
+                        tooltip: 'Recent searches',
+                        icon: const Icon(Icons.history),
+                        onSelected: onRecent,
+                        itemBuilder: (_) => [
+                          for (final r in recent) PopupMenuItem(value: r, key: Key('recent-$r'), child: Text(r)),
+                        ],
+                      ),
+                    if (onCamera != null)
+                      IconButton(
+                        key: const Key('camera-scan'),
+                        tooltip: 'Scan with the camera',
+                        icon: const Icon(Icons.photo_camera_outlined),
+                        onPressed: onCamera,
+                      ),
+                    const SizedBox(width: 4),
+                  ]),
             hintText: 'Scan a barcode or type a product name',
             hintStyle: TextStyle(color: scheme.onSurfaceVariant.withValues(alpha: 0.55)),
             filled: true,
@@ -753,6 +949,29 @@ class _CataloguePane extends StatelessWidget {
               ),
             ),
           ),
+        if (departments.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 48,
+            child: ListView(
+              key: const Key('department-keys'),
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (final p in departments)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: FilledButton(
+                      key: Key('department-${p.id}'),
+                      style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 48), padding: const EdgeInsets.symmetric(horizontal: 16)),
+                      onPressed: () => onTap(p),
+                      child: Text('${p.name}  \$', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         if (quickKeys.isNotEmpty && category == null && query.text.isEmpty) ...[
           const SizedBox(height: 10),
           SizedBox(

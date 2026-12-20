@@ -10,6 +10,8 @@ import { changeEmail, createStore, revokeDevice, setPassword } from '../src/auth
 import { hashKey, newDeviceKey } from '../src/auth/crypto.ts';
 import { MemoryMailer } from '../src/alerts/email.ts';
 import { runDueAlerts } from '../src/alerts/low-stock.ts';
+import { answerQuestion, runAskTool, type AskModel } from '../src/owner/ask.ts';
+import type { BetaMessage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 
 // Needs a throwaway PostgreSQL: TEST_DATABASE_URL. Skipped when unset.
 const url = process.env.TEST_DATABASE_URL;
@@ -935,5 +937,147 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     const r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: h, payload: { moves: [{ id: 'mv-flour', productId: 'p-flour', quantity: 2_000_000, reason: 'receive', createdAt: '2026-12-20T09:00:00+11:00' }] } });
     assert.equal(r.statusCode, 200, r.body);
     assert.deepEqual(r.json().accepted, ['mv-flour']);
+  });
+  test('cash out, gift cards, ID check and the receipt link', async () => {
+    const at = '2026-12-20T10:00:00+11:00';
+    // Sell a $50 gift card, paid by card with $20 cash out.
+    const sell = {
+      id: 'gc-sale-1', registerId: 'reg-1', status: 'completed', createdAt: at, ageVerified: true, ageCheck: 'id', receiptKey: 'abcdefgh23456789',
+      lines: [{ id: 'gc-l1', productId: 'gift-card', name: 'Gift card ****9012', quantity: 1, unitPriceCents: 5000, shelfPriceCents: 5000,
+        costCents: 0, gstFree: true, giftCardCode: '123456789012', stockQuantity: 0 }],
+      payments: [
+        { id: 'gc-p1', tender: 'card', amountCents: 7000 },
+        { id: 'gc-p2', tender: 'cash', amountCents: -2000, cashOut: true },
+      ],
+      roundingCents: 0,
+    };
+    let r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [sell] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ url: '/v1/giftcards/123456789012', headers: h });
+    assert.deepEqual(r.json(), { code: '123456789012', exists: true, balanceCents: 5000 });
+    r = await app.inject({ url: '/v1/giftcards/123456789012', headers: other });
+    assert.equal(r.json().exists, false, 'another store cannot see the card');
+
+    // Spend $35.20 of it.
+    const spend = {
+      id: 'gc-sale-2', registerId: 'reg-1', status: 'completed', createdAt: at,
+      lines: [{ id: 'gc-l2', productId: 'p-cola', name: 'Cola', quantity: 1, unitPriceCents: 3520, shelfPriceCents: 3520, costCents: 160, gstFree: false }],
+      payments: [{ id: 'gc-p3', tender: 'giftcard', amountCents: 3520, reference: '123456789012' }],
+      roundingCents: 0,
+    };
+    r = await app.inject({ method: 'POST', url: '/v1/sync/sales', headers: h, payload: { sales: [spend] } });
+    assert.equal(r.statusCode, 200, r.body);
+    r = await app.inject({ url: '/v1/giftcards/123456789012', headers: h });
+    assert.equal(r.json().balanceCents, 1480);
+
+    const row = (await pool.query(`SELECT age_check, receipt_key FROM sales WHERE id = 'gc-sale-1'`)).rows[0];
+    assert.deepEqual(row, { age_check: 'id', receipt_key: 'abcdefgh23456789' });
+
+    // The customer's receipt page needs the right key.
+    r = await app.inject({ url: '/r/gc-sale-1.abcdefgh23456789' });
+    assert.equal(r.statusCode, 200);
+    assert.match(r.body, /Cash out/);
+    assert.match(r.body, /\$70\.00/);
+    r = await app.inject({ url: '/r/gc-sale-1.wrongwrongwrong1' });
+    assert.equal(r.statusCode, 404);
+    r = await app.inject({ url: '/r/gc-sale-2.abcdefgh23456789' });
+    assert.equal(r.statusCode, 404, 'a sale without a key has no public page');
+
+    // Refused 18+ sales are kept for the licence records, once.
+    const refusal = { id: 'ref-1', registerId: 'reg-1', item: 'Victoria Bitter 30 pack', staffName: 'Sam', createdAt: at };
+    r = await app.inject({ method: 'POST', url: '/v1/sync/refusals', headers: h, payload: { refusals: [refusal, refusal] } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM age_refusals WHERE store_id = 'store-test'`)).rows[0].n, 1);
+  });
+
+  test('till settings from the owner site, and receiving an emailed order at the till', async () => {
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    const ct = { 'content-type': 'application/x-www-form-urlencoded' };
+    let r = await app.inject({ method: 'POST', url: '/owner/login', headers: ct, payload: enc({ email: 'owner@test.example', password: 'correct horse 1' }) });
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    const post = (url: string, o: Record<string, string>) => app.inject({ method: 'POST', url, headers: { ...ct, cookie }, payload: enc(o) });
+
+    r = await app.inject({ url: '/v1/store/till-settings', headers: h });
+    assert.deepEqual(r.json(), { settings: null, updatedAt: null });
+    r = await post('/owner/tills', {
+      name: 'Test Mart', abn: '51 824 753 556', address: '1 Main St', phone: '', footer: 'Thanks!',
+      printReceipts: 'always', drawerOpenOn: 'pay', autoLockMinutes: '10', cashOutMaxCents: '50000', scaleLabel: 'price',
+    });
+    assert.equal(r.statusCode, 303, r.body);
+    r = await app.inject({ url: '/v1/store/till-settings', headers: h });
+    const ts = r.json();
+    assert.ok(ts.updatedAt);
+    assert.equal(ts.settings.printReceipts, 'always');
+    assert.equal(ts.settings.cashOutMaxCents, 50000);
+    assert.equal(ts.settings.phone, null);
+
+    // An order emailed to the supplier, then scanned in at the till.
+    r = await post('/owner/suppliers', { name: 'Drinks Direct', email: 'orders@drinks.example' });
+    assert.equal(r.statusCode, 303, r.body);
+    const supplier = (await pool.query(`SELECT id FROM suppliers WHERE name = 'Drinks Direct'`)).rows[0].id;
+    r = await post('/owner/orders', { supplierId: supplier, fid: '22222222-2222-4333-8444-555555555555' });
+    const orderUrl = String(r.headers.location);
+    const orderId = orderUrl.split('/').pop()!;
+    await post(`${orderUrl}/lines`, { product: '9300675024235', quantity: '24', cost: '1.60' });
+    const sentBefore = mailer.sent.length;
+    r = await post(`${orderUrl}/email`, {});
+    assert.equal(r.statusCode, 303, r.body);
+    assert.equal(mailer.sent.length, sentBefore + 1);
+    assert.deepEqual(mailer.sent.at(-1)!.to, ['orders@drinks.example']);
+    assert.match(mailer.sent.at(-1)!.text, /Cola/);
+
+    r = await app.inject({ url: '/v1/orders/open', headers: h });
+    const order = r.json().orders.find((o: { id: unknown }) => String(o.id) === orderId);
+    assert.ok(order, 'the emailed order is waiting at the till');
+    assert.deepEqual(order.lines[0].barcodes, ['9300675024235']);
+    r = await app.inject({ url: '/v1/orders/open', headers: other });
+    assert.equal(r.json().orders.length, 0, 'another store does not see it');
+
+    const stock = async () => Number((await pool.query(`SELECT coalesce(sum(quantity), 0) AS n FROM stock_movements WHERE product_id = 'p-cola'`)).rows[0].n);
+    const before = await stock();
+    const receive = { lines: [{ lineId: order.lines[0].lineId, quantity: 20 }], staffName: 'Sam' };
+    r = await app.inject({ method: 'POST', url: `/v1/orders/${orderId}/receive`, headers: h, payload: receive });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal((await stock()) - before, 20);
+    r = await app.inject({ method: 'POST', url: `/v1/orders/${orderId}/receive`, headers: h, payload: receive });
+    assert.equal(r.statusCode, 409, 'received once only');
+    assert.equal((await stock()) - before, 20);
+  });
+
+  test('owner Ask: off without a key; with one, answers from the store\'s own figures', async () => {
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    let r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'owner@test.example', password: 'correct horse 1' }) });
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    r = await app.inject({ url: '/owner/ask', headers: { cookie } });
+    assert.match(r.body, /Ask is not switched on/);
+
+    // A fake model: first asks for the sales summary, then answers with it.
+    const seen: unknown[] = [];
+    const ask: AskModel = async (req) => {
+      seen.push(req);
+      const last = req.messages.at(-1)!;
+      if (typeof last.content === 'string') {
+        return { id: 'm1', type: 'message', role: 'assistant', model: req.model, stop_reason: 'tool_use', stop_sequence: null,
+          content: [{ type: 'tool_use', id: 'tu1', name: 'sales_summary', input: { from: '2026-12-20', to: '2026-12-20' } }],
+          usage: { input_tokens: 1, output_tokens: 1 } } as unknown as BetaMessage;
+      }
+      const result = (last.content as { type: string; content: string }[])[0]!;
+      return { id: 'm2', type: 'message', role: 'assistant', model: req.model, stop_reason: 'end_turn', stop_sequence: null,
+        content: [{ type: 'text', text: `Figures: ${result.content}` }], usage: { input_tokens: 1, output_tokens: 1 } } as unknown as BetaMessage;
+    };
+    const answer = await answerQuestion(pool, ask, { storeId: 'store-test', storeName: 'Test Mart', tz: 'Australia/Sydney' }, 'How much today?');
+    assert.match(answer, /"bills":\d+/);
+    assert.match(answer, /cash out given/);
+    const first = seen[0] as { model: string; tools: { name: string }[]; fallbacks: string };
+    assert.equal(first.model, 'claude-opus-5-5');
+    assert.equal(first.fallbacks, 'default');
+    assert.deepEqual(first.tools.map((t) => t.name), ['sales_summary', 'sales_breakdown', 'stock', 'staff_and_shifts']);
+
+    // Tools stay in the store and reject bad input.
+    const otherStore = JSON.parse(await runAskTool(pool, 'other', 'Australia/Sydney', 'sales_summary', { from: '2026-12-20', to: '2026-12-20' }));
+    assert.equal(otherStore.bills, 0);
+    await assert.rejects(runAskTool(pool, 'store-test', 'Australia/Sydney', 'sales_summary', { from: "x'; DROP TABLE sales;--", to: '2026-12-20' }));
+    const best = JSON.parse(await runAskTool(pool, 'store-test', 'Australia/Sydney', 'sales_breakdown', { from: '2026-12-01', to: '2026-12-31', by: 'product', order: 'most', limit: 5 }));
+    assert.ok(best.length > 0);
   });
 });

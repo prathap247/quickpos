@@ -4,6 +4,7 @@ import '../core/money.dart';
 import 'member.dart';
 import 'offer.dart';
 import 'product.dart';
+import 'sale.dart' show AgeCheck;
 
 /// One line in the basket. Cost, GST flag and shelf price are copied from
 /// the product when the line is added, so a later price change in the
@@ -28,6 +29,8 @@ class BasketLine {
     this.perKgCents,
     String? stockProductId,
     this.stockUnitsEach = 1,
+    this.tracksStock = true,
+    this.giftCardCode,
   })  : autoPriceCents = autoPriceCents ?? unitPriceCents,
         stockProductId = stockProductId ?? productId;
 
@@ -91,6 +94,8 @@ class BasketLine {
         if (perKgCents != null) 'perKgCents': perKgCents,
         'stockProductId': stockProductId,
         'stockUnitsEach': stockUnitsEach,
+        if (!tracksStock) 'tracksStock': false,
+        if (giftCardCode != null) 'giftCardCode': giftCardCode,
       };
 
   factory BasketLine.fromJson(Map<String, dynamic> j) => BasketLine(
@@ -111,6 +116,8 @@ class BasketLine {
         perKgCents: j['perKgCents'] as int?,
         stockProductId: j['stockProductId'] as String?,
         stockUnitsEach: j['stockUnitsEach'] as int? ?? 1,
+        tracksStock: j['tracksStock'] as bool? ?? true,
+        giftCardCode: j['giftCardCode'] as String?,
       );
 
   final String lineId;
@@ -150,6 +157,16 @@ class BasketLine {
 
   bool get isWeighed => weightGrams != null;
 
+  /// False for department keys and gift cards: nothing comes out of stock.
+  final bool tracksStock;
+
+  /// Selling a gift card (or topping one up): the card's code. The amount
+  /// goes onto the card when the bill reaches the server.
+  final String? giftCardCode;
+
+  /// Quantity and price are fixed (gift cards).
+  bool get locked => giftCardCode != null;
+
   /// Taken off by a multi-buy deal, across this line's units. Worked out
   /// by the basket whenever it changes.
   int dealDiscountCents = 0;
@@ -171,6 +188,9 @@ class BasketLine {
   bool get belowCost => isBelowCost(
       priceCents: unitPriceCents, costCents: costCents, gstFree: gstFree);
 }
+
+/// The product id on gift card lines. No product has it.
+const giftCardProductId = 'gift-card';
 
 /// [perKgCents] for [grams], to the nearest cent.
 int weighedPrice(int perKgCents, int grams) => roundDiv(perKgCents * grams, 1000);
@@ -206,6 +226,9 @@ class Basket extends ChangeNotifier {
 
   /// The cashier confirmed the customer is 18 or over (alcohol, tobacco).
   bool ageVerified = false;
+
+  /// How it was checked, saved on the bill for the licence's records.
+  AgeCheck? ageCheck;
 
   /// When the first item went on this bill (or a parked bill came back):
   /// the owner's cashier speed counts from here to payment.
@@ -352,12 +375,51 @@ class Basket extends ChangeNotifier {
     return line;
   }
 
+  /// A department key: its own line at the price the cashier typed.
+  BasketLine addOpenPrice(Product p, int priceCents) {
+    if (priceCents <= 0) throw ArgumentError.value(priceCents, 'priceCents');
+    final line = BasketLine(
+      lineId: _newId(),
+      productId: p.id,
+      name: p.name,
+      shelfPriceCents: priceCents,
+      costCents: 0,
+      gstFree: p.gstFree,
+      unitPriceCents: priceCents,
+      ageRestricted: p.ageRestricted,
+      tracksStock: false,
+    );
+    _lines.add(line);
+    _changed();
+    return line;
+  }
+
+  /// Sells a gift card, or tops one up: GST-free (GST is paid when the
+  /// card is spent), no cost, no stock.
+  BasketLine addGiftCard(String code, int amountCents) {
+    if (amountCents <= 0) throw ArgumentError.value(amountCents, 'amountCents');
+    final line = BasketLine(
+      lineId: _newId(),
+      productId: giftCardProductId,
+      name: 'Gift card ${code.length <= 4 ? code : '****${code.substring(code.length - 4)}'}',
+      shelfPriceCents: amountCents,
+      costCents: 0,
+      gstFree: true,
+      unitPriceCents: amountCents,
+      tracksStock: false,
+      giftCardCode: code,
+    );
+    _lines.add(line);
+    _changed();
+    return line;
+  }
+
   /// A weighed line's quantity stays 1; 0 removes it.
   /// No-op for a line no longer in the basket (removed while a dialog was open).
   void setQuantity(String lineId, int quantity) {
     if (quantity <= 0) return remove(lineId);
     final l = _findOrNull(lineId);
-    if (l == null || l.isWeighed) return;
+    if (l == null || l.isWeighed || l.locked) return;
     l.quantity = quantity;
     _changed();
   }
@@ -365,7 +427,7 @@ class Basket extends ChangeNotifier {
   void setUnitPrice(String lineId, int priceCents) {
     if (priceCents < 0) throw ArgumentError.value(priceCents, 'priceCents');
     final l = _findOrNull(lineId);
-    if (l == null) return;
+    if (l == null || l.locked) return;
     l.unitPriceCents = priceCents;
     _changed();
   }
@@ -379,6 +441,7 @@ class Basket extends ChangeNotifier {
     _lines.clear();
     _member = null;
     ageVerified = false;
+    ageCheck = null;
     _changed();
   }
 

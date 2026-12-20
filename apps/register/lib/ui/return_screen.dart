@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/money.dart';
+import '../domain/gift_card.dart';
 import '../domain/refund.dart';
 import '../domain/sale.dart';
 import '../services.dart';
@@ -37,7 +38,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
   /// Back the way it was paid where possible; cash otherwise.
   Tender _defaultMethod() {
     final paid = widget.sale.payments.map((p) => p.tender).toSet();
-    for (final t in [Tender.ubereats, Tender.doordash, Tender.card, Tender.transfer]) {
+    for (final t in [Tender.ubereats, Tender.doordash, Tender.giftcard, Tender.card, Tender.transfer]) {
       if (paid.contains(t)) return t;
     }
     return Tender.cash;
@@ -51,8 +52,17 @@ class _ReturnScreenState extends State<ReturnScreen> {
       if (paid.contains(Tender.transfer)) Tender.transfer,
       if (paid.contains(Tender.ubereats)) Tender.ubereats,
       if (paid.contains(Tender.doordash)) Tender.doordash,
+      // Store credit lives on the server, so the till must be connected.
+      if (widget.services.sync != null || paid.contains(Tender.giftcard)) Tender.giftcard,
     ];
   }
+
+  /// Back onto the gift card the customer paid with, or a new store credit code.
+  late final String _creditCode = widget.sale.payments
+          .where((p) => p.tender == Tender.giftcard && p.reference != null)
+          .map((p) => p.reference!)
+          .firstOrNull ??
+      newGiftCardCode();
 
   int get _amount => _method == Tender.cash ? roundCash(_req.totalCents) : _req.totalCents;
 
@@ -62,6 +72,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
         Tender.transfer => 'Bank transfer',
         Tender.ubereats => 'Via Uber Eats',
         Tender.doordash => 'Via DoorDash',
+        Tender.giftcard => 'Store credit',
       };
 
   Future<void> _refund() async {
@@ -79,6 +90,7 @@ class _ReturnScreenState extends State<ReturnScreen> {
 
     String? reference, cardLabel;
     var manual = false;
+    if (_method == Tender.giftcard) reference = _creditCode;
     if (_method == Tender.card) {
       final outcome = await showDialog<CardOutcome>(
         context: context,
@@ -121,6 +133,8 @@ class _ReturnScreenState extends State<ReturnScreen> {
               Tender.card => '${formatCents(amount)} refunded to the card.',
               Tender.transfer => 'Send ${formatCents(amount)} back to the customer by bank transfer.',
               Tender.ubereats || Tender.doordash => 'Refund ${formatCents(amount)} through ${_method.label}.',
+              Tender.giftcard => '${formatCents(amount)} put on store credit $_creditCode. '
+                  'The code is printed on the refund slip; give it to the customer.',
             },
             key: const Key('refund-done'),
           ),

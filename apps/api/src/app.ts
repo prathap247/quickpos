@@ -3,10 +3,12 @@ import type pg from 'pg';
 import { authRoutes, deviceAuth } from './auth/routes.js';
 import { ownerRoutes } from './owner/routes.js';
 import type { Mailer } from './alerts/email.js';
+import type { AskModel } from './owner/ask.js';
 import { loyaltyRoutes } from './routes/loyalty.js';
 import { productRoutes } from './routes/products.js';
 import { stockRoutes } from './routes/stock.js';
 import { syncRoutes } from './routes/sync.js';
+import { tillRoutes } from './routes/tills.js';
 import { errorHandler } from './errors.js';
 
 export interface AppDeps {
@@ -18,13 +20,15 @@ export interface AppDeps {
   mailer?: Mailer;
   /** This server's public address, for links in emails. */
   publicUrl?: string;
+  /** Answers owner questions on /owner/ask; without one, the page says Ask is off. */
+  ask?: AskModel;
 }
 
 /**
  * Builds the API. Tills authenticate with a device key; the store is taken
  * from the key, never from the request.
  */
-export function buildApp({ pool, logger = true, trustProxy = false, mailer, publicUrl }: AppDeps): FastifyInstance {
+export function buildApp({ pool, logger = true, trustProxy = false, mailer, publicUrl, ask }: AppDeps): FastifyInstance {
   const app = Fastify({
     logger: logger && { redact: ['req.headers.authorization', 'req.body.password'] },
     trustProxy,
@@ -44,7 +48,7 @@ export function buildApp({ pool, logger = true, trustProxy = false, mailer, publ
     }
   });
 
-  app.register(ownerRoutes(pool, { mailer, publicUrl }));
+  app.register(ownerRoutes(pool, { mailer, publicUrl, ask }));
   app.register(authRoutes(pool), { prefix: '/v1' });
   app.register(
     async (api) => {
@@ -53,6 +57,7 @@ export function buildApp({ pool, logger = true, trustProxy = false, mailer, publ
       api.register(syncRoutes(pool));
       api.register(stockRoutes(pool));
       api.register(loyaltyRoutes(pool));
+      api.register(tillRoutes(pool));
     },
     { prefix: '/v1' },
   );

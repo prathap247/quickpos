@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../domain/sale.dart';
@@ -16,11 +18,12 @@ class SqliteSaleRepository implements SaleRepository {
         final inserted = await txn.rawInsert(
           '''INSERT OR IGNORE INTO sales (id, status, total_cents, gst_cents,
                rounding_cents, created_at, number, register_id, shift_id,
-               original_sale_id, approved_by, member_id, member_name, age_verified)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+               original_sale_id, approved_by, member_id, member_name, age_verified,
+               age_check, receipt_key)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
           [sale.id, sale.status.name, sale.totalCents, sale.gstCents, sale.roundingCents, created,
             sale.number, sale.registerId, sale.shiftId, sale.originalSaleId, sale.approvedBy,
-            sale.memberId, sale.memberName, sale.ageVerified ? 1 : 0],
+            sale.memberId, sale.memberName, sale.ageVerified ? 1 : 0, sale.ageCheck, sale.receiptKey],
         );
         if (inserted == 0) return; // already saved
         final b = txn.batch();
@@ -36,6 +39,7 @@ class SqliteSaleRepository implements SaleRepository {
             'weight_grams': l.weightGrams,
             'stock_product_id': l.stockProductId,
             'stock_quantity': l.stockQuantity,
+            'gift_card_code': l.giftCardCode,
           });
         }
         for (final p in sale.payments) {
@@ -45,6 +49,7 @@ class SqliteSaleRepository implements SaleRepository {
             'change_cents': p.changeCents, 'in_drawer': p.inDrawer ? 1 : 0,
             'reference': p.reference, 'card_label': p.cardLabel,
             'moto': p.moto ? 1 : 0, 'confirmed_manually': p.confirmedManually ? 1 : 0,
+            'cash_out': p.cashOut ? 1 : 0,
           });
         }
         SqliteStockRepository.addSaleMoves(b, sale);
@@ -54,6 +59,13 @@ class SqliteSaleRepository implements SaleRepository {
           'created_at': created,
         });
         await b.commit(noResult: true);
+      });
+
+  @override
+  Future<void> logRefusal(AgeRefusal r) => _db.insert('outbox', {
+        'kind': 'refusal',
+        'payload': jsonEncode(r.toSyncJson()),
+        'created_at': r.at.toUtc().toIso8601String(),
       });
 
   @override
@@ -110,6 +122,8 @@ class SqliteSaleRepository implements SaleRepository {
       memberId: r['member_id'] as String?,
       memberName: r['member_name'] as String?,
       ageVerified: (r['age_verified'] as int? ?? 0) == 1,
+      ageCheck: r['age_check'] as String?,
+      receiptKey: r['receipt_key'] as String?,
       totalCents: r['total_cents'] as int,
       gstCents: r['gst_cents'] as int,
       roundingCents: r['rounding_cents'] as int,
@@ -129,6 +143,7 @@ class SqliteSaleRepository implements SaleRepository {
             weightGrams: l['weight_grams'] as int?,
             stockProductId: l['stock_product_id'] as String?,
             stockQuantity: l['stock_quantity'] as int?,
+            giftCardCode: l['gift_card_code'] as String?,
           )
       ],
       payments: [
@@ -143,6 +158,7 @@ class SqliteSaleRepository implements SaleRepository {
             cardLabel: p['card_label'] as String?,
             moto: (p['moto'] as int) == 1,
             confirmedManually: (p['confirmed_manually'] as int) == 1,
+            cashOut: (p['cash_out'] as int? ?? 0) == 1,
           )
       ],
     );

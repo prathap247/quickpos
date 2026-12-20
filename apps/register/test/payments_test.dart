@@ -50,7 +50,8 @@ class BrokenTerminal implements PaymentTerminal {
   @override
   String get name => 'Broken';
   @override
-  Future<TerminalResult> purchase({required int amountCents, required String reference, bool moto = false}) async =>
+  Future<TerminalResult> purchase(
+          {required int amountCents, required String reference, bool moto = false, int cashOutCents = 0}) async =>
       throw StateError('driver crashed');
   @override
   Future<TerminalResult> refund({required int amountCents, required String reference}) async => throw StateError('driver crashed');

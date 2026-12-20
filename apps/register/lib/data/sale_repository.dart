@@ -25,6 +25,10 @@ abstract class SaleRepository {
   /// Takings between two times (end-of-day settlement).
   Future<ShiftTotals> totalsBetween(DateTime from, DateTime to);
 
+  /// A sale of an 18+ item refused at the till, kept for the liquor
+  /// licence's refusal records and sent to the server.
+  Future<void> logRefusal(AgeRefusal r);
+
   /// Quick keys: the products on the most sales since [since], made within
   /// an hour either side of [hour] (local time), best first.
   Future<List<String>> topProductIds({required DateTime since, required int hour, int limit = 12});
@@ -64,6 +68,24 @@ ShiftTotals totalsOf(Iterable<CompletedSale> all) {
   );
 }
 
+/// An 18+ item the cashier refused to sell.
+class AgeRefusal {
+  const AgeRefusal({required this.id, required this.registerId, required this.item, required this.at, this.staffName});
+  final String id;
+  final String registerId;
+  final String item;
+  final DateTime at;
+  final String? staffName;
+
+  Map<String, Object?> toSyncJson() => {
+        'id': id,
+        'registerId': registerId,
+        'item': item,
+        'staffName': staffName,
+        'createdAt': at.toUtc().toIso8601String(),
+      };
+}
+
 class SaleSummary {
   const SaleSummary(this.id, this.number, this.createdAt, this.totalCents, {this.isRefund = false});
   final String id;
@@ -88,6 +110,10 @@ Map<String, int> returnedFrom(Iterable<CompletedSale> refunds) {
 class MemorySaleRepository implements SaleRepository {
   final sales = <CompletedSale>[];
   final outbox = <String>[];
+  final refusals = <AgeRefusal>[];
+
+  @override
+  Future<void> logRefusal(AgeRefusal r) async => refusals.add(r);
 
   @override
   Future<void> save(CompletedSale sale) async {
