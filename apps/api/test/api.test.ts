@@ -821,7 +821,7 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.deepEqual((await pool.query(`SELECT alert_emails FROM stores WHERE id = 'shop3'`)).rows[0].alert_emails, []);
     assert.deepEqual(await runDueAlerts(pool, mailer, undefined, new Date('2026-12-22T08:00:00+11:00')), []);
   });
-  test('owner Today page: live totals, tills right now, last week, cashier speed', async () => {
+  test('owner Today page: live totals, tills right now, last week; no cashier speed', async () => {
     const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
     await createStore(pool, { storeId: 'shop4', storeName: 'Live Mart', ownerEmail: 'live@test.example', ownerName: 'Lee', password: 'live pass 66' });
     await pool.query(`UPDATE stores SET timezone = 'Australia/Sydney' WHERE id = 'shop4'`);
@@ -869,21 +869,14 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.match(html, /\$6\.14<\/b><span>Average bill/);
     assert.match(html, /<b>Front till<\/b><\/td>\s*<td>Ann<\/td>/, 'till shows its name and the latest cashier');
     assert.match(html, /tag live">Serving/);
-    // Sam: 4 bills, speed from 3 (40s, 50s, 60s): usual 50s, quickest 40s. Ann: 90s and 120s.
-    assert.match(html, /<b>Sam<\/b> <span class="tag live">Fastest<\/span><\/td>\s*<td class="n">4<\/td>\s*<td class="n">50s<div class="mute small" style="margin:0">from 3 bills<\/div><\/td>\s*<td class="n">40s<\/td>/);
-    assert.match(html, /<b>Ann<\/b><\/td>\s*<td class="n">2<\/td>\s*<td class="n">1m 45s<\/td>\s*<td class="n">1m 30s<\/td>/);
-    assert.doesNotMatch(html, /Unknown/, 'bills without a cashier stay out of speed');
+    assert.doesNotMatch(html, /Cashier speed|Fastest/, 'cashier speed was removed (owner no longer needs it)');
 
     r = await app.inject({ url: '/owner/today?period=7', headers: { cookie } });
-    assert.match(r.body, /<b>Sam<\/b>[^]*?<td class="n">4<\/td>/, 'last week is outside the 7 days that end today');
-    r = await app.inject({ url: '/owner/today?period=28', headers: { cookie } });
-    assert.match(r.body, /<b>Sam<\/b>[^]*?<td class="n">5<\/td>/);
-    r = await app.inject({ url: '/owner/today?period=bogus', headers: { cookie } });
-    assert.equal(r.statusCode, 200);
+    assert.equal(r.statusCode, 200, 'old links with a period still open');
     // Another store's owner sees none of it.
     r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'corner@test.example', password: 'corner pass 5' }) });
     r = await app.inject({ url: '/owner/today', headers: { cookie: String(r.headers['set-cookie']).split(';')[0]! } });
-    assert.doesNotMatch(r.body, /Front till|<b>Sam<\/b>/);
+    assert.doesNotMatch(r.body, /Front till/);
   });
 
   test('a mangled sign-in cookie shows the sign-in page, not a server error', async () => {

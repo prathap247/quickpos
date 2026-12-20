@@ -1,29 +1,14 @@
 import type { FastifyPluginAsync } from 'fastify';
 import type pg from 'pg';
-import { z } from 'zod';
 import { esc, money } from './html.js';
 import { guard, shell } from './backoffice.js';
-
-/** Time per customer longer than this is a parked or forgotten bill, not service time. */
-const MAX_SERVE_SECONDS = 20 * 60;
-const Period = z.enum(['today', '7', '28']);
-type Period = z.infer<typeof Period>;
-const PERIODS: [Period, string][] = [['today', 'Today'], ['7', 'Last 7 days'], ['28', 'Last 28 days']];
-
-/** "1m 05s", "48s". */
-export function duration(seconds: number | string | null | undefined): string {
-  if (seconds == null || seconds === '') return '–';
-  const s = Math.round(Number(seconds));
-  return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`;
-}
 
 const ago = (minutes: number) =>
   minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
 
 /**
  * GET /owner/today: the shop right now. Sales so far against the same time
- * last week, hour by hour, what each till is doing, and how quickly each
- * cashier serves. Refreshes itself every minute (no scripts).
+ * last week, hour by hour, and what each till is doing. Refreshes itself every minute (no scripts).
  */
 export const todayRoutes =
   (pool: pg.Pool): FastifyPluginAsync =>
@@ -31,8 +16,6 @@ export const todayRoutes =
     app.get('/owner/today', async (req, reply) => {
       const o = await guard(pool, req, reply);
       if (!o) return;
-      const q = req.query as Record<string, string | undefined>;
-      const period = Period.catch('today').parse(q.period);
 
       // Today so far, and last week's same weekday up to the same time of day.
       const span = `($2::timestamp AT TIME ZONE $3)`;
@@ -46,7 +29,7 @@ export const todayRoutes =
               coalesce(sum(total_cents) FILTER (WHERE status <> 'voided'), 0) AS sales,
               coalesce(sum((SELECT sum(l.quantity) FROM sale_lines l WHERE l.sale_id = sales.id)) FILTER (WHERE status = 'completed'), 0) AS items`;
 
-      const [today, lastWeek, hours, tills, cashiers] = await Promise.all([
+      const [today, lastWeek, hours, tills] = await Promise.all([
         pool.query<{ bills: string; sales: string; items: string }>(
           `SELECT ${sums} FROM sales WHERE store_id = $1 AND created_at >= ${span} AND created_at <= now()`,
           args,
@@ -78,21 +61,6 @@ export const todayRoutes =
             WHERE s.store_id = $1 AND s.created_at >= ${span}
             GROUP BY s.register_id, d.name ORDER BY max(s.created_at) DESC`,
           args,
-        ),
-        pool.query<{ staff: string; bills: string; sales: string; items: string; median: string | null; timed: string; fastest: string | null }>(
-          `SELECT coalesce(max(s.staff_name), 'Unknown') AS staff,
-                  count(*) AS bills, coalesce(sum(s.total_cents), 0) AS sales,
-                  coalesce(sum((SELECT sum(l.quantity) FROM sale_lines l WHERE l.sale_id = s.id)), 0) AS items,
-                  percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM s.created_at - s.started_at))
-                    FILTER (WHERE s.started_at IS NOT NULL AND s.created_at - s.started_at BETWEEN interval '0' AND make_interval(secs => $4)) AS median,
-                  count(*) FILTER (WHERE s.started_at IS NOT NULL AND s.created_at - s.started_at BETWEEN interval '0' AND make_interval(secs => $4)) AS timed,
-                  min(extract(epoch FROM s.created_at - s.started_at))
-                    FILTER (WHERE s.started_at IS NOT NULL AND s.created_at - s.started_at BETWEEN interval '1 second' AND make_interval(secs => $4)) AS fastest
-             FROM sales s
-            WHERE s.store_id = $1 AND s.status = 'completed' AND s.staff_id IS NOT NULL
-              AND s.created_at >= ${span} - make_interval(days => $5)
-            GROUP BY s.staff_id ORDER BY count(*) DESC, 1`,
-          [...args, MAX_SERVE_SECONDS, period === 'today' ? 0 : Number(period) - 1],
         ),
       ]);
 
@@ -132,22 +100,6 @@ export const todayRoutes =
         })
         .join('');
 
-      const timed = cashiers.rows.filter((c) => c.median != null);
-      const quickest = timed.length > 1 ? timed.reduce((a, b) => (Number(b.median) < Number(a.median) ? b : a)) : undefined;
-      const speedRows = cashiers.rows
-        .map((c) => {
-          const n = Number(c.bills);
-          const fast = c === quickest;
-          return `<tr><td><b>${esc(c.staff)}</b>${fast ? ' <span class="tag live">Fastest</span>' : ''}</td>
-            <td class="n">${n}</td>
-            <td class="n">${duration(c.median)}${Number(c.timed) < n ? `<div class="mute small" style="margin:0">from ${esc(c.timed)} bills</div>` : ''}</td>
-            <td class="n">${duration(c.fastest)}</td>
-            <td class="n">${n ? (Number(c.items) / n).toFixed(1) : '–'}</td>
-            <td class="n">${money(n ? Math.round(Number(c.sales) / n) : 0)}</td>
-            <td class="n">${money(c.sales)}</td></tr>`;
-        })
-        .join('');
-
       return reply.type('text/html').send(
         shell(
           o,
@@ -166,11 +118,6 @@ export const todayRoutes =
           </section>
           <section class="card"><h2>Hour by hour <span class="mute small"><span class="key"></span>Today <span class="key prev" style="margin-left:10px"></span>Same day last week</span></h2>
             ${anyHour ? `<div class="scroll"><table class="hours">${hourRows.join('')}</table></div>` : '<p class="mute">No sales today or on this day last week yet.</p>'}
-          </section>
-          <section class="card" id="speed"><h2>Cashier speed</h2>
-            <nav>${PERIODS.map(([k, label]) => `<a href="/owner/today?period=${k}#speed"${k === period ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
-            ${cashiers.rows.length ? `<div class="scroll"><table><tr><th>Cashier</th><th class="n">Customers</th><th class="n">Usual time per customer</th><th class="n">Quickest</th><th class="n">Items per customer</th><th class="n">Average bill</th><th class="n">Sales</th></tr>${speedRows}</table></div>
-              <p class="mute small">Time per customer runs from the first item scanned to payment. The usual time is the middle value, so one slow bill does not skew it; bills over 20 minutes (parked or left open) are left out. Big shops naturally take longer, so compare with items per customer.</p>` : '<p class="mute">No bills with a cashier in this period yet. Tills on the latest version send who served each bill.</p>'}
           </section>`,
           undefined,
           60,
