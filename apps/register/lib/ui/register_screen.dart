@@ -57,6 +57,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
   List<Product> _results = const [];
   List<String> _categories = const [];
   String? _category;
+
+  /// Products with nothing on hand, tagged Sold out on the tiles. Only
+  /// once the shop keeps stock on this till (something on hand or a
+  /// delivery or count recorded), so shops that don't track stock never
+  /// see it.
+  Set<String> _soldOut = const {};
+  bool _stockInUse = false;
   bool _showProfit = true;
 
   /// On a phone: 0 shows the products, 1 the basket.
@@ -249,6 +256,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
         staffName: widget.session?.staff.name,
         member: _basket.member,
         ageVerified: _basket.ageVerified,
+        note: _basket.note,
+        discount: _basket.billDiscount,
       ));
     } catch (e) {
       // The basket is only cleared once the parked copy is safely on disk.
@@ -303,7 +312,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       ..quantity = l.quantity
                       ..unitPriceCents = l.unitPriceCents));
           }
-          _basket.restore(lines, member: s.member, ageVerified: s.ageVerified);
+          _basket.restore(lines, member: s.member, ageVerified: s.ageVerified, note: s.note, discount: s.discount);
         }
       } catch (e) {
         // Taken off the parked list but not back on the basket: park it again
@@ -382,7 +391,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final cat = _category;
     final all = cat == null ? null : await widget.services.products.search(q, limit: 5000);
     final r = all == null ? await widget.services.products.search(q) : all.where((p) => (p.category ?? '').trim().toLowerCase() == cat!.toLowerCase()).take(120).toList();
-    if (mounted && seq == _searchSeq) setState(() => _results = r);
+    final stock = widget.services.stock;
+    var out = const <String>{};
+    if (stock != null && _stockInUse && r.isNotEmpty) {
+      try {
+        final ids = {for (final p in r) if (!p.openPrice) p.stockProductId};
+        final have = await stock.onHand(ids);
+        out = {for (final p in r) if (!p.openPrice && (have[p.stockProductId] ?? 0) <= 0) p.id};
+      } catch (_) {
+        // Tags are a hint; selling goes on without them.
+      }
+    }
+    if (mounted && seq == _searchSeq) {
+      setState(() {
+        _results = r;
+        _soldOut = out;
+      });
+    }
   }
 
   /// The category chips over the product grid.
@@ -396,6 +421,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
     final cats = byKey.values.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     if (mounted) setState(() => _categories = cats);
+    final stock = widget.services.stock;
+    if (stock != null && !_stockInUse) {
+      try {
+        final used = (await stock.recent(limit: 1)).isNotEmpty ||
+            (await stock.onHand([for (final p in all) p.id])).values.any((q) => q > 0);
+        if (used && mounted) {
+          _stockInUse = true;
+          _search(_query.text);
+        }
+      } catch (_) {}
+    }
   }
 
   void _pickCategory(String? c) {
@@ -621,6 +657,42 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return true;
   }
 
+  /// A discount on the whole bill, in dollars or percent. Warns before it
+  /// takes the bill below cost.
+  Future<void> _billDiscount() async {
+    if (_basket.isEmpty) return;
+    final before = _basket.billDiscount;
+    final picked = await askBillDiscount(context, current: before, totalCents: _basket.totalCents + _basket.billDiscountCents);
+    if (picked == null || !mounted) return _queryFocus.requestFocus();
+    _basket.setBillDiscount(picked.discount);
+    if (picked.discount != null && _basket.profitCents < 0) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Sell below cost?'),
+          content: Text('With this discount the bill loses ${formatCents(-_basket.profitCents)}.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(
+              key: const Key('allow-below-cost'),
+              style: FilledButton.styleFrom(backgroundColor: lossColor),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Give the discount'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) _basket.setBillDiscount(before);
+    }
+    _queryFocus.requestFocus();
+  }
+
+  Future<void> _billNote() async {
+    final text = await askBillNote(context, current: _basket.note);
+    if (text != null) _basket.setNote(text);
+    _queryFocus.requestFocus();
+  }
+
   Future<void> _pay({Tender? quick}) async {
     if (_basket.isEmpty || _paying) return;
     if (_basket.needsAgeCheck) {
@@ -653,6 +725,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
             onPrint: printIt,
             cashOutMaxCents: cashOutMax,
             giftCardBalance: svc.sync?.giftCardBalance,
+            payLaterName: _basket.member?.name,
+            owed: _basket.member == null || svc.sync == null ? null : () => svc.sync!.owedBy(_basket.member!.id),
             onProgress: _publishPaying,
             receiptUrl: _publishDone,
             onComplete: (plan) async {
@@ -750,6 +824,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Future<void> _openStock() async {
     await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => StockScreen(services: widget.services, session: widget.session)));
+    _loadCategories();
+    _search(_query.text);
     _queryFocus.requestFocus();
   }
 
@@ -865,6 +941,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
           recent: _recent,
           onRecent: _useRecent,
           onCamera: cameraScanAvailable ? _cameraScan : null,
+          soldOut: _soldOut,
+          sideCategories: wide,
         );
         final basket = ListenableBuilder(
           listenable: _basket,
@@ -879,6 +957,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
             showProfit: _showProfit,
             onQuantity: _setQuantity,
             onPrice: _setPrice,
+            onDiscount: _billDiscount,
+            onNote: _billNote,
           ),
         );
         if (phone) {
@@ -920,6 +1000,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     showProfit: _showProfit,
                     onQuantity: _setQuantity,
                     onPrice: _setPrice,
+                    onDiscount: _billDiscount,
+                    onNote: _billNote,
                   ),
                 ]),
               ),
@@ -966,7 +1048,15 @@ class _CataloguePane extends StatelessWidget {
     this.recent = const [],
     this.onRecent,
     this.onCamera,
+    this.soldOut = const {},
+    this.sideCategories = false,
   });
+
+  /// Products with nothing on hand: tagged Sold out (still sellable).
+  final Set<String> soldOut;
+
+  /// Wide screens list categories down the left of the products.
+  final bool sideCategories;
 
   /// Department keys (price typed at the till), always on show.
   final List<Product> departments;
@@ -1105,7 +1195,7 @@ class _CataloguePane extends StatelessWidget {
             ),
           ),
         ],
-        if (categories.isNotEmpty) ...[
+        if (categories.isNotEmpty && !sideCategories) ...[
           const SizedBox(height: 10),
           SizedBox(
             height: 40,
@@ -1131,7 +1221,42 @@ class _CataloguePane extends StatelessWidget {
         ],
         const SizedBox(height: 12),
         Expanded(
-          child: results.isEmpty
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (categories.isNotEmpty && sideCategories) ...[
+              SizedBox(
+                width: 168,
+                child: ListView(
+                  key: const Key('category-side'),
+                  children: [
+                    for (final c in [null, ...categories])
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: ListTile(
+                          key: Key('category-${c ?? 'all'}'),
+                          dense: true,
+                          selected: category == c,
+                          selectedTileColor: scheme.primaryContainer,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          title: Text(c ?? 'All',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w600)),
+                          onTap: () => onCategory(c),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+            ],
+            Expanded(child: _grid(context)),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  Widget _grid(BuildContext context) => results.isEmpty
               ? const Center(child: Text('No matching products'))
               : GridView.builder(
                   gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
@@ -1144,21 +1269,19 @@ class _CataloguePane extends StatelessWidget {
                   itemBuilder: (_, i) => _ProductTile(
                     product: results[i],
                     showProfit: showProfit,
+                    soldOut: soldOut.contains(results[i].id),
                     onTap: () => onTap(results[i]),
                   ),
-                ),
-        ),
-      ]),
-    );
-  }
+                );
 }
 
 /// A product on the sale screen: name large and bold, cost and margin
 /// bottom left, selling price bottom right.
 class _ProductTile extends StatelessWidget {
   const _ProductTile(
-      {required this.product, required this.showProfit, required this.onTap});
+      {required this.product, required this.showProfit, required this.onTap, this.soldOut = false});
   final Product product;
+  final bool soldOut;
   final bool showProfit;
   final VoidCallback onTap;
 
@@ -1169,8 +1292,8 @@ class _ProductTile extends StatelessWidget {
     final p = product;
     final m = marginBasisPoints(
         priceCents: p.priceCents, costCents: p.costCents, gstFree: p.gstFree);
-    return Material(
-      color: scheme.surface,
+    final tile = Material(
+      color: soldOut ? scheme.surfaceContainerHighest : scheme.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: scheme.outlineVariant),
@@ -1226,8 +1349,27 @@ class _ProductTile extends StatelessWidget {
         ),
       ),
     );
+    if (!soldOut) return tile;
+    return Stack(children: [
+      Positioned.fill(child: Opacity(opacity: 0.6, child: tile)),
+      Positioned(
+        top: 6,
+        right: 6,
+        child: IgnorePointer(
+          child: DecoratedBox(
+            key: Key('sold-out-${p.id}'),
+            decoration: BoxDecoration(color: lossColor, borderRadius: BorderRadius.circular(6)),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Text('Sold out', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+            ),
+          ),
+        ),
+      ),
+    ]);
   }
 }
+
 
 class _BasketPane extends StatelessWidget {
   const _BasketPane(
@@ -1241,7 +1383,13 @@ class _BasketPane extends StatelessWidget {
       required this.onPark,
       required this.onRecall,
       required this.parkedCount,
+      required this.onDiscount,
+      required this.onNote,
       this.phone = false});
+
+  /// Discount on the whole bill, and a note on it.
+  final VoidCallback onDiscount;
+  final VoidCallback onNote;
   final Basket basket;
 
   /// On a phone the total and pay buttons sit in a bar below both tabs.
@@ -1323,16 +1471,43 @@ class _BasketPane extends StatelessWidget {
           if (basket.savingCents > 0)
             _row(context, member == null ? 'Offers' : 'Member savings', 'Saving ${formatCents(basket.savingCents)}',
                 color: profitColor),
-          if (phone)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
+          if (basket.billDiscountCents > 0)
+            _row(context, basket.billDiscount!.label, '−${formatCents(basket.billDiscountCents)}',
+                color: profitColor, key: const Key('bill-discount-row')),
+          if (basket.note != null) _row(context, 'Note', basket.note!, key: const Key('bill-note-row')),
+          Row(children: [
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: TextButton.icon(
+                  key: const Key('bill-discount'),
+                  onPressed: basket.isEmpty ? null : onDiscount,
+                  icon: const Icon(Icons.percent, size: 18),
+                  label: Text(basket.billDiscount == null ? 'Discount' : 'Change discount'),
+                ),
+              ),
+            ),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: TextButton.icon(
+                  key: const Key('bill-note'),
+                  onPressed: basket.isEmpty ? null : onNote,
+                  icon: const Icon(Icons.sticky_note_2_outlined, size: 18),
+                  label: Text(basket.note == null ? 'Note' : 'Change note'),
+                ),
+              ),
+            ),
+            if (phone) ...[
+              const Spacer(),
+              TextButton.icon(
                 key: const Key('basket-clear'),
                 onPressed: basket.isEmpty ? null : basket.clear,
                 icon: const Icon(Icons.delete_sweep_outlined),
-                label: const Text('Clear basket'),
+                label: const Text('Clear'),
               ),
-            ),
+            ],
+          ]),
           if (!phone) ...[
           const SizedBox(height: 4),
           Row(children: [
@@ -1406,9 +1581,10 @@ class _BasketPane extends StatelessWidget {
     ]);
   }
 
-  Widget _row(BuildContext context, String left, String right, {Color? color}) {
+  Widget _row(BuildContext context, String left, String right, {Color? color, Key? key}) {
     final s = Theme.of(context).textTheme.bodyMedium;
     return Padding(
+      key: key,
       padding: const EdgeInsets.only(bottom: 4),
       child: Row(children: [
         Flexible(child: Text(left, style: s, overflow: TextOverflow.ellipsis)),

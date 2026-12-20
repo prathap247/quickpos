@@ -33,7 +33,7 @@ class ReceiptBuilder {
     center('ABN ${store.abn}');
     out.add('');
     if (copy) center('*** COPY ***');
-    center(sale.isRefund ? 'REFUND / ADJUSTMENT NOTE' : 'TAX INVOICE');
+    center(sale.isRefund ? 'REFUND / ADJUSTMENT NOTE' : sale.isAccountPayment ? 'RECEIPT' : 'TAX INVOICE');
     lr('${sale.isRefund ? 'Refund' : 'Bill'} ${sale.number.toString().padLeft(6, '0')}', _date(sale.createdAt));
     if (originalNumber != null) lr('For bill ${originalNumber.toString().padLeft(6, '0')}', '');
     out.add(rule);
@@ -75,7 +75,13 @@ class ReceiptBuilder {
     out.add(rule);
     final items = sale.lines.fold(0, (s, l) => s + l.quantity.abs());
     lr('$items item${items == 1 ? '' : 's'}', '');
-    lr(sale.isRefund ? 'REFUND TOTAL' : 'TOTAL', formatCents(sale.totalCents));
+    if (sale.discountCents > 0) lr('Bill discount (included)', formatCents(-sale.discountCents));
+    if (sale.isAccountPayment) {
+      out.add('PAY LATER ACCOUNT PAYMENT');
+      if (sale.memberName != null) out.add(sale.memberName!);
+    } else {
+      lr(sale.isRefund ? 'REFUND TOTAL' : 'TOTAL', formatCents(sale.totalCents));
+    }
     if (sale.roundingCents != 0) lr('Cash rounding', formatCents(sale.roundingCents));
     for (final p in sale.payments) {
       if (p.cashOut) {
@@ -94,6 +100,7 @@ class ReceiptBuilder {
         Tender.transfer => p.reference == null ? null : 'Ref ${p.reference}',
         Tender.ubereats || Tender.doordash => p.reference == null ? null : 'Order ${p.reference}',
         Tender.cash => null,
+        Tender.account => sale.memberName == null ? null : 'Account: ${sale.memberName}',
       };
       if (ref != null) out.add('  $ref');
       if (p.moto) out.add('  Phone order (card not present)');
@@ -110,6 +117,10 @@ class ReceiptBuilder {
     });
     if (!sale.isRefund && saved > 0) lr('You saved', formatCents(saved));
     if (sale.ageVerified) out.add('Age checked (18+)');
+    if (sale.note != null) {
+      out.add('');
+      out.add('Note: ${sale.note}');
+    }
     out.add('');
     center(store.footer);
     return ReceiptDocument(out, logoPng: store.logoPng);

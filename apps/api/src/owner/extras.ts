@@ -9,7 +9,7 @@ import { esc, money, notice, page } from './html.js';
 type Form = Record<string, string | undefined>;
 
 const tenderLabel: Record<string, string> = {
-  cash: 'Cash', card: 'Card', transfer: 'Bank transfer', ubereats: 'Uber Eats', doordash: 'DoorDash', giftcard: 'Gift card',
+  cash: 'Cash', card: 'Card', transfer: 'Bank transfer', ubereats: 'Uber Eats', doordash: 'DoorDash', giftcard: 'Gift card', account: 'Pay later',
 };
 
 /** The store's till settings, as saved on the owner site (empty when never set). */
@@ -109,7 +109,7 @@ export const extraRoutes =
       const o = await guard(pool, req, reply);
       if (!o) return;
       const q = z.string().trim().toUpperCase().max(40).catch('').parse((req.query as Form).q);
-      const [cards, refusals, checks] = await Promise.all([
+      const [cards, refusals, checks, owing, opens] = await Promise.all([
         pool.query<{ code: string; balance: string; loaded: string; spent: string; created: string; last: string | null }>(
           `SELECT g.code, coalesce(sum(m.amount_cents), 0) AS balance,
                   coalesce(sum(m.amount_cents) FILTER (WHERE m.amount_cents > 0), 0) AS loaded,
@@ -131,19 +131,40 @@ export const extraRoutes =
             WHERE store_id = $1 AND age_verified AND created_at > now() - interval '30 days' GROUP BY age_check`,
           [o.storeId],
         ),
+        pool.query<{ name: string; phone: string | null; owed: string; last: string }>(
+          `SELECT m.name, m.phone, sum(p.amount_cents) AS owed,
+                  to_char(max(s.created_at) AT TIME ZONE $2, 'DD Mon YYYY') AS last
+             FROM payments p JOIN sales s ON s.id = p.sale_id JOIN members m ON m.id = s.member_id
+            WHERE s.store_id = $1 AND p.tender = 'account'
+            GROUP BY m.id, m.name, m.phone HAVING sum(p.amount_cents) <> 0 ORDER BY sum(p.amount_cents) DESC LIMIT 200`,
+          [o.storeId, o.tz],
+        ),
+        pool.query<{ at: string; reason: string; staff_name: string | null; register_id: string }>(
+          `SELECT to_char(created_at AT TIME ZONE $2, 'DD Mon YYYY HH24:MI') AS at, reason, staff_name, register_id
+             FROM drawer_opens WHERE store_id = $1 ORDER BY created_at DESC LIMIT 200`,
+          [o.storeId, o.tz],
+        ),
       ]);
+      const owedTotal = owing.rows.reduce((a, r) => a + Number(r.owed), 0);
       const outstanding = cards.rows.reduce((a, c) => a + Number(c.balance), 0);
       const checkCount = (k: string | null) => Number(checks.rows.find((r) => r.age_check === k)?.n ?? 0);
       return shell(
         o,
         'cards',
-        'Gift cards and ID checks',
+        'Gift cards, pay later and ID checks',
         `<div class="tiles">
           <div class="tile"><b>${money(outstanding)}</b><span>Owed on gift cards and credit${cards.rows.length === 200 ? ' (latest 200)' : ''}</span></div>
           <div class="tile"><b>${checkCount('id')}</b><span>ID checked, 30 days</span></div>
           <div class="tile"><b>${checkCount('over25')}</b><span>Clearly over 25, 30 days</span></div>
           <div class="tile"><b>${refusals.rows.length}</b><span>Refused 18+ sales</span></div>
+          <div class="tile"><b>${money(owedTotal)}</b><span>Owed to you on pay later</span></div>
         </div>
+        <section class="card"><h2>Pay later</h2>
+          ${owing.rows.length ? `<div class="scroll"><table><tr><th>Customer</th><th>Phone</th><th>Last bill</th><th class="n">Owes</th></tr>
+            ${owing.rows.map((r) => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.phone ?? '')}</td><td>${esc(r.last)}</td><td class="n"><b>${money(r.owed)}</b></td></tr>`).join('')}
+          </table></div>` : '<p class="mute">Nobody owes anything.</p>'}
+          <p class="mute">Regular customers can pay later at the till (add the member, then Pay later). They pay it off at any till: ⋮, Pay later account.</p>
+        </section>
         <section class="card"><h2>Gift cards and store credit
           <form method="get" action="/owner/cards" class="inline"><input type="search" name="q" value="${esc(q)}" placeholder="Card code" aria-label="Card code"> <button class="ghost" type="submit">Find</button></form></h2>
           ${cards.rows.length ? `<div class="scroll"><table><tr><th>Code</th><th>Issued</th><th>Last used</th><th class="n">Put on</th><th class="n">Spent</th><th class="n">Balance</th></tr>
@@ -156,6 +177,11 @@ export const extraRoutes =
             ${refusals.rows.map((r) => `<tr><td>${esc(r.at)}</td><td>${esc(r.item)}</td><td>${esc(r.staff_name ?? '')}</td><td class="mute">…${esc(r.register_id.slice(-4))}</td></tr>`).join('')}
           </table></div>` : '<p class="mute">No refusals recorded.</p>'}
           <p class="mute">Every 18+ sale records whether ID was checked or the customer was clearly over 25, and every refusal is listed here for your liquor licence records.</p>
+        </section>
+        <section class="card"><h2>Drawer opened with no sale</h2>
+          ${opens.rows.length ? `<div class="scroll"><table><tr><th>When</th><th>Why</th><th>Staff</th><th>Till</th></tr>
+            ${opens.rows.map((r) => `<tr><td>${esc(r.at)}</td><td>${esc(r.reason)}</td><td>${esc(r.staff_name ?? '')}</td><td class="mute">…${esc(r.register_id.slice(-4))}</td></tr>`).join('')}
+          </table></div>` : '<p class="mute">The drawer has not been opened without a sale.</p>'}
         </section>`,
       );
     });
@@ -172,9 +198,9 @@ export const extraRoutes =
       const s = (await pool.query<{
         id: string; store_id: string; bill_number: number | null; status: string; total_cents: string; gst_cents: string;
         rounding_cents: string; at: string; store_name: string; abn: string | null; address: string | null; phone: string | null;
-        timezone: string;
+        timezone: string; note: string | null; discount_cents: string;
       }>(
-        `SELECT s.id, s.store_id, s.bill_number, s.status, s.total_cents, s.gst_cents, s.rounding_cents,
+        `SELECT s.id, s.store_id, s.bill_number, s.status, s.total_cents, s.gst_cents, s.rounding_cents, s.note, s.discount_cents,
                 to_char(s.created_at AT TIME ZONE st.timezone, 'DD Mon YYYY HH24:MI') AS at,
                 st.name AS store_name, st.abn, st.address, st.phone, st.timezone
            FROM sales s JOIN stores st ON st.id = s.store_id
@@ -201,12 +227,14 @@ export const extraRoutes =
           <p><b>${s.status === 'refund' ? 'Refund / adjustment note' : 'Tax invoice'}</b> · Bill ${esc(String(s.bill_number ?? '').padStart(6, '0'))} · ${esc(s.at)}</p>
           <table>
             ${lines.rows.map((l) => row(`${l.quantity !== 1 ? `${esc(l.quantity)} × ` : ''}${esc(l.name)}${l.weight_grams ? ` <span class="mute">${esc((l.weight_grams / 1000).toFixed(3))} kg</span>` : ''}${l.gst_free ? ' <span class="mute">*</span>' : ''}`, money(Number(l.unit_price_cents) * l.quantity))).join('')}
+            ${Number(s.discount_cents) ? row('Bill discount (included above)', money(-Number(s.discount_cents))) : ''}
             ${row('<b>Total</b>', `<b>${money(s.total_cents)}</b>`)}
             ${Number(s.rounding_cents) ? row('Cash rounding', money(s.rounding_cents)) : ''}
             ${pays.rows.map((p) => row(p.cash_out ? 'Cash out' : esc(p.tender === 'card' && p.card_label ? p.card_label : (tenderLabel[p.tender] ?? p.tender)), money(p.cash_out ? -Number(p.amount_cents) : p.amount_cents))).join('')}
             ${row('GST included', money(gstIncluded(taxable)))}
           </table>
           ${lines.rows.some((l) => l.gst_free) ? '<p class="mute small">* GST-free</p>' : ''}
+          ${s.note ? `<p>Note: ${esc(s.note)}</p>` : ''}
           <p class="mute">${esc(ts.footer ?? 'Thank you for shopping with us')}</p>
         </section></main>`,
       );

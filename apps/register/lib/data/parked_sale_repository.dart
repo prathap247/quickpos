@@ -17,7 +17,12 @@ class ParkedSale {
     this.staffName,
     this.member,
     this.ageVerified = false,
+    this.note,
+    this.discount,
   });
+
+  final String? note;
+  final BillDiscount? discount;
 
   final String id;
   final List<BasketLine> lines;
@@ -29,13 +34,16 @@ class ParkedSale {
   final Member? member;
   final bool ageVerified;
 
-  int get totalCents => lines.fold(0, (s, l) => s + l.totalCents);
+  int get totalCents => lines.fold(0, (s, l) => s + l.totalCents);  // before any bill discount
   int get itemCount => lines.fold(0, (s, l) => s + l.quantity);
 
   String toPayload() => jsonEncode({
         'lines': [for (final l in lines) l.toJson()],
         'member': member == null ? null : {...member!.toSyncJson()},
         'ageVerified': ageVerified,
+        if (note != null) 'note': note,
+        if (discount?.amountCents != null) 'discountCents': discount!.amountCents,
+        if (discount?.percentBp != null) 'discountBp': discount!.percentBp,
       });
 
   static ParkedSale fromPayload(String id, String payload,
@@ -50,6 +58,12 @@ class ParkedSale {
       lines: [for (final l in (j['lines'] as List).cast<Map<String, dynamic>>()) BasketLine.fromJson(l)],
       member: m == null ? null : Member.fromApi(m),
       ageVerified: j['ageVerified'] as bool? ?? false,
+      note: j['note'] as String?,
+      discount: j['discountBp'] is int
+          ? BillDiscount.percent(j['discountBp'] as int)
+          : j['discountCents'] is int
+              ? BillDiscount.amount(j['discountCents'] as int)
+              : null,
     );
   }
 }

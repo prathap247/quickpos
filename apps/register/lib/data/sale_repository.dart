@@ -29,6 +29,12 @@ abstract class SaleRepository {
   /// licence's refusal records and sent to the server.
   Future<void> logRefusal(AgeRefusal r);
 
+  /// Every bill and refund made between two times, newest first.
+  Future<List<CompletedSale>> between(DateTime from, DateTime to);
+
+  /// The drawer opened with no sale: kept and sent to the server.
+  Future<void> logDrawerOpen(DrawerOpen d);
+
   /// Quick keys: the products on the most sales since [since], made within
   /// an hour either side of [hour] (local time), best first.
   Future<List<String>> topProductIds({required DateTime since, required int hour, int limit = 12});
@@ -86,6 +92,24 @@ class AgeRefusal {
       };
 }
 
+/// The cash drawer opened without a sale, and why.
+class DrawerOpen {
+  const DrawerOpen({required this.id, required this.registerId, required this.reason, required this.at, this.staffName});
+  final String id;
+  final String registerId;
+  final String reason;
+  final DateTime at;
+  final String? staffName;
+
+  Map<String, Object?> toSyncJson() => {
+        'id': id,
+        'registerId': registerId,
+        'reason': reason,
+        'staffName': staffName,
+        'createdAt': at.toUtc().toIso8601String(),
+      };
+}
+
 class SaleSummary {
   const SaleSummary(this.id, this.number, this.createdAt, this.totalCents, {this.isRefund = false});
   final String id;
@@ -112,8 +136,18 @@ class MemorySaleRepository implements SaleRepository {
   final outbox = <String>[];
   final refusals = <AgeRefusal>[];
 
+  final drawerOpens = <DrawerOpen>[];
+
   @override
   Future<void> logRefusal(AgeRefusal r) async => refusals.add(r);
+
+  @override
+  Future<void> logDrawerOpen(DrawerOpen d) async => drawerOpens.add(d);
+
+  @override
+  Future<List<CompletedSale>> between(DateTime from, DateTime to) async => sales.reversed
+      .where((s) => !s.createdAt.isBefore(from) && s.createdAt.isBefore(to))
+      .toList();
 
   @override
   Future<void> save(CompletedSale sale) async {

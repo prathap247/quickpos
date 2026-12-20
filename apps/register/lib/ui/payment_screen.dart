@@ -33,12 +33,21 @@ class PaymentScreen extends StatefulWidget {
     this.quick,
     this.printed = true,
     this.onPrint,
-    this.autoNext = const Duration(seconds: 4),
+    this.autoNext = const Duration(seconds: 10),
     this.cashOutMaxCents = 0,
     this.giftCardBalance,
     this.onProgress,
     this.receiptUrl,
+    this.payLaterName,
+    this.owed,
   });
+
+  /// The member on the bill: they can pay later (on their account).
+  /// Null hides Pay later.
+  final String? payLaterName;
+
+  /// What the member already owes; null when not connected.
+  final Future<int?> Function()? owed;
 
   /// Most EFTPOS cash out a customer can take with a card payment; 0 is off.
   final int cashOutMaxCents;
@@ -93,7 +102,10 @@ class _PaymentScreenState extends State<PaymentScreen> {
   String? _giftError;
 
   List<Tender> get _tenders =>
-      [for (final t in Tender.values) if (t != Tender.giftcard || widget.giftCardBalance != null) t];
+      [for (final t in Tender.values)
+        if ((t != Tender.giftcard || widget.giftCardBalance != null) && (t != Tender.account || widget.payLaterName != null)) t];
+
+  Future<int?>? _owed;
 
   int get _tendered => _taps.fold(0, (s, c) => s + c);
 
@@ -373,6 +385,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
         Tender.transfer => _transferView(context),
         Tender.ubereats || Tender.doordash => _deliveryView(context, _method),
         Tender.giftcard => _giftCardView(context),
+        Tender.account => _accountView(context),
       };
       return Padding(
         padding: const EdgeInsets.all(16),
@@ -803,6 +816,35 @@ class _PaymentScreenState extends State<PaymentScreen> {
             'If the card covers less than the bill, take the rest another way.'),
       ]);
 
+  Widget _accountView(BuildContext context) {
+    _owed ??= widget.owed?.call().catchError((Object _) => null);
+    final name = widget.payLaterName ?? '';
+    return _form([
+      FutureBuilder<int?>(
+        future: _owed,
+        builder: (context, snap) => Text(
+          snap.connectionState != ConnectionState.done
+              ? 'Checking what $name owes…'
+              : snap.data == null
+                  ? 'Could not check what $name already owes (not connected).'
+                  : snap.data! <= 0
+                      ? '$name owes nothing now.'
+                      : '$name already owes ${formatCents(snap.data!)}.',
+          key: const Key('account-owed'),
+        ),
+      ),
+      const SizedBox(height: 12),
+      FilledButton.icon(
+        key: const Key('account-confirm'),
+        onPressed: _busy || _plan.remainingCents <= 0 ? null : () => _other(Tender.account),
+        icon: const Icon(Icons.schedule),
+        label: Text('Put ${formatCents(_plan.remainingCents)} on $name\'s account'),
+      ),
+      const SizedBox(height: 8),
+      const Text('They pay it off later at any till: ⋮, Pay later account. The owner site lists who owes what.'),
+    ]);
+  }
+
   Widget _transferView(BuildContext context) {
     final amount = _typedAmount;
     return _form([
@@ -954,6 +996,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                 Tender.card => Icons.credit_card,
                 Tender.transfer => Icons.account_balance_outlined,
                 Tender.giftcard => Icons.card_giftcard,
+                Tender.account => Icons.schedule,
                 _ => Icons.delivery_dining_outlined,
               }, size: 18),
               label: Text('${p.label} ${formatCents(p.cashOut ? -p.amountCents : p.amountCents)}'),

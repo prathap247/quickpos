@@ -20,6 +20,9 @@ const defaultCashOutMax = 20000;
 /// Setting key: the Linkly pairing (LinklySettings JSON).
 const linklySetting = 'linkly';
 
+/// Tyro terminal set-up (JSON, see TyroSettings).
+const tyroSetting = 'tyro';
+
 /// Setting key: 'on' serves the customer display on this till's network.
 const customerDisplaySetting = 'customer_display';
 

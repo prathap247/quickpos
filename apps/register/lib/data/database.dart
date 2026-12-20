@@ -8,7 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 /// of the catalogue and saves every sale here first, so it keeps selling
 /// when the internet drops. Shapes mirror the API's PostgreSQL schema.
 class LocalDb {
-  static const version = 12;
+  static const version = 13;
 
   /// Ordered migrations. Never edit one that has shipped; add a new entry.
   static const List<List<String>> migrations = [
@@ -229,6 +229,13 @@ class LocalDb {
       'ALTER TABLE payments ADD COLUMN cash_out INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE sales ADD COLUMN age_check TEXT',
       'ALTER TABLE sales ADD COLUMN receipt_key TEXT',
+    ],
+    // v13: a note and a discount on the whole bill; who served (for the
+    // till's sales report).
+    [
+      'ALTER TABLE sales ADD COLUMN staff_name TEXT',
+      'ALTER TABLE sales ADD COLUMN note TEXT',
+      'ALTER TABLE sales ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0',
     ],
   ];
 

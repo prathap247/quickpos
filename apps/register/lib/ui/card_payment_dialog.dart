@@ -64,7 +64,9 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
 
   Future<void> _send() async {
     final actual = _actual(widget.terminal);
-    if (actual is StandaloneTerminal || (widget.moto && actual is LinklyCloudTerminal && actual.keysPhoneOrdersByHand)) {
+    if (actual is StandaloneTerminal ||
+        (widget.moto && actual is LinklyCloudTerminal && actual.keysPhoneOrdersByHand) ||
+        (widget.moto && actual is TyroTerminal && actual.keysPhoneOrdersByHand)) {
       setState(() => _state = _State.standalone);
       return;
     }
@@ -186,6 +188,25 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
         widget.moto ? 'Key the card details on the card machine.' : 'Customer taps, inserts or swipes on the card machine.',
         textAlign: TextAlign.center,
       ),
+      if (term is TyroTerminal)
+        ValueListenableBuilder<TyroPrompt?>(
+          valueListenable: term.prompt,
+          builder: (_, p, _) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (p?.status != null) ...[
+              const SizedBox(height: 12),
+              Text(p!.status!, key: const Key('tyro-status-line'), textAlign: TextAlign.center, style: t.titleMedium),
+            ],
+            if (p?.question != null) ...[
+              const Divider(height: 24),
+              Text(p!.question!, key: const Key('tyro-question'), textAlign: TextAlign.center, style: t.titleMedium),
+              const SizedBox(height: 8),
+              Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
+                for (final o in p.options)
+                  FilledButton(key: Key('tyro-answer-$o'), onPressed: () => term.answer(o), child: Text(o)),
+              ]),
+            ],
+          ]),
+        ),
       if (term is SimulatedTerminal && term.interactive) ...[
         const Divider(height: 32),
         Text('Simulated card machine', style: t.labelLarge, textAlign: TextAlign.center),

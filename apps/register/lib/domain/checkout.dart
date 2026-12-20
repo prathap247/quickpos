@@ -66,6 +66,8 @@ class Checkout {
       ageVerified: basket.ageVerified,
       ageCheck: basket.ageVerified ? basket.ageCheck?.name : null,
       receiptKey: newReceiptKey(),
+      note: basket.note,
+      discountCents: basket.billDiscountCents,
       staffId: staffId,
       staffName: staffName,
       startedAt: started == null || started.isAfter(now) ? null : started,
@@ -83,6 +85,7 @@ class Checkout {
     String? reference,
     String? cardLabel,
     bool confirmedManually = false,
+    String? memberId,
   }) {
     if (request.isEmpty) throw StateError('nothing to return');
     final total = request.totalCents;
@@ -129,6 +132,42 @@ class Checkout {
       status: SaleStatus.refund,
       originalSaleId: request.original.id,
       approvedBy: approvedBy,
+      memberId: memberId,
+    );
+  }
+
+  /// Paying off a pay later account: a bill with no goods, the money
+  /// taken, and a minus account payment for the same amount.
+  CompletedSale accountPayment({
+    required String memberId,
+    required String memberName,
+    required SalePayment paid,
+    required int number,
+    String? shiftId,
+    String? staffId,
+    String? staffName,
+  }) {
+    if (paid.amountCents <= 0) throw ArgumentError.value(paid.amountCents, 'amount');
+    final saleId = _newId();
+    return CompletedSale(
+      id: saleId,
+      number: number,
+      registerId: registerId,
+      shiftId: shiftId,
+      createdAt: _clock(),
+      lines: const [],
+      payments: [
+        paid,
+        SalePayment(id: _newId(), tender: Tender.account, amountCents: -paid.amountCents),
+      ],
+      totalCents: 0,
+      gstCents: 0,
+      roundingCents: 0,
+      memberId: memberId,
+      memberName: memberName,
+      receiptKey: newReceiptKey(),
+      staffId: staffId,
+      staffName: staffName,
     );
   }
 

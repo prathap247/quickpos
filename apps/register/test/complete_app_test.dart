@@ -215,6 +215,18 @@ void main() {
       expect(receipt, contains('You saved'));
     });
 
+    testWidgets('remove a member from the till', (tester) async {
+      final svc = await pump(tester);
+      await svc.members.save(const Member(id: 'm-gone', name: 'Gone Soon', phone: '0411 222 333'));
+      await tap(tester, 'basket-member');
+      await tester.enterText(find.byKey(const Key('member-search')), 'Gone');
+      await tester.pumpAndSettle();
+      await tap(tester, 'member-remove-m-gone');
+      await tap(tester, 'member-remove-ok');
+      expect(find.text('Gone Soon'), findsNothing);
+      expect(await svc.members.byCode('0411222333'), isNull);
+    });
+
     testWidgets('sign up a new member at the till', (tester) async {
       final svc = await pump(tester);
       await tap(tester, 'basket-member');

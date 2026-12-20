@@ -73,9 +73,10 @@ The owner site's **Ask** page answers questions such as "best sellers this month
 
 Each question costs a few cents. If Claude declines a question for safety reasons, the server retries on a fallback model automatically (`fallbacks: "default"`).
 
-## Card machine (Linkly) and customer display
+## Card machine (Linkly or Tyro) and customer display
 
 - **Linkly**: on each till, ⋮ → Store and printer → Card machine → Linkly. Enter the Linkly Cloud username and password from the shop's bank or Linkly, and the pair code the PIN pad shows in its pairing menu. Only the pairing secret is kept on the till. Until it is paired, the till works as a standalone machine. Before selling QuickPOS with Linkly you need Linkly's POS accreditation and a real test on a PIN pad; tick **Linkly test system** while testing.
+- **Tyro**: on an Android, iPhone or Mac till, ⋮ → Store and printer → Card machine → Tyro. Type the merchant ID (MID) and terminal ID (TID) from Tyro, open the terminal's integrated EFTPOS pairing menu, then tap **Pair terminal**. The till keeps the integration key the terminal gives back. It runs Tyro's iClient script in a hidden WebView, so the till needs the internet. Windows tills and the web preview stay standalone. Before selling QuickPOS with Tyro, apply for Tyro's POS accreditation to get the QuickPOS API key (type it in **QuickPOS API key**) and test on Tyro's terminal simulator: tick **Tyro test system** and use the MID and TID Tyro's integration support team gives you. Surcharging is always off (banned in Australia from 1 October 2026). Phone orders are keyed on the terminal.
 - **Customer display**: turn on **Customer display** on the till, then open `http://<till address>:8765` on a tablet on the same Wi-Fi (the address shows on the settings screen). Needs the Windows, Mac or Android app, not the web preview.
 
 ## Backups

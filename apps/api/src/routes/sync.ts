@@ -32,7 +32,8 @@ const SaleLine = z.object({
 
 const Payment = z.object({
   id: z.string().min(1).max(64),
-  tender: z.enum(['cash', 'card', 'transfer', 'ubereats', 'doordash', 'giftcard']),
+  /** account: pay later. A member's bill goes on their account (+), and paying it off is a bill with no lines and a minus account payment. */
+  tender: z.enum(['cash', 'card', 'transfer', 'ubereats', 'doordash', 'giftcard', 'account']),
   amountCents: int,
   reference: z.string().max(200).nullish(),
   cardLabel: z.string().max(40).nullish(),
@@ -42,7 +43,8 @@ const Payment = z.object({
   cashOut: z.boolean().default(false),
 });
 
-export const SaleInput = z.object({
+export const SaleInput = z
+  .object({
   id: z.string().min(1).max(64),
   registerId: z.string().min(1).max(64),
   shiftId: z.string().max(64).nullish(),
@@ -54,7 +56,7 @@ export const SaleInput = z.object({
   createdAt: z.iso.datetime({ offset: true }),
   // 5c cash rounding (±2c) plus a manual round-off of up to 95c in the customer's favour.
   roundingCents: int.min(-99).max(2).default(0),
-  lines: z.array(SaleLine).min(1).max(500),
+  lines: z.array(SaleLine).max(500),
   payments: z.array(Payment).max(10).default([]),
   memberId: z.string().max(64).nullish(),
   /** The cashier checked ID for an 18+ item. */
@@ -67,7 +69,13 @@ export const SaleInput = z.object({
   ageCheck: z.enum(['id', 'over25']).nullish(),
   /** Random key in the customer's receipt link. */
   receiptKey: z.string().regex(/^[a-z0-9]{12,32}$/).nullish(),
-});
+  /** A note on the whole bill, printed on the receipt. */
+  note: z.string().trim().max(500).nullish(),
+  /** A discount on the whole bill, already spread over the lines' prices (for reports). */
+  discountCents: int.min(0).max(100_000_000).default(0),
+})
+  .refine((s) => s.lines.length > 0 || s.payments.some((p) => p.tender === 'account'), 'a bill needs at least one line')
+  .refine((s) => !s.payments.some((p) => p.tender === 'account') || !!s.memberId, 'pay later needs a member');
 export type SaleInput = z.infer<typeof SaleInput>;
 
 /** Totals are recomputed on the server from the lines, never trusted. */
@@ -111,6 +119,25 @@ const AgeRefusalInput = z.object({
   createdAt: z.iso.datetime({ offset: true }),
 });
 
+const DrawerOpenInput = z.object({
+  id: z.string().min(1).max(64),
+  registerId: z.string().min(1).max(64),
+  reason: z.string().trim().min(1).max(200),
+  staffName: z.string().max(100).nullish(),
+  createdAt: z.iso.datetime({ offset: true }),
+});
+
+/** What a member owes on pay later, in cents (0 when nothing). */
+export async function owedBy(pool: pg.Pool, store: string, memberId: string): Promise<number> {
+  const r = await pool.query<{ owed: string }>(
+    `SELECT coalesce(sum(p.amount_cents), 0) AS owed
+       FROM payments p JOIN sales s ON s.id = p.sale_id
+      WHERE s.store_id = $1 AND s.member_id = $2 AND p.tender = 'account'`,
+    [store, memberId],
+  );
+  return Number(r.rows[0]?.owed ?? 0);
+}
+
 export const syncRoutes =
   (pool: pg.Pool): FastifyPluginAsync =>
   async (app) => {
@@ -136,12 +163,12 @@ export const syncRoutes =
           const ins = await client.query(
             `INSERT INTO sales (id, store_id, register_id, shift_id, status, total_cents, gst_cents, rounding_cents, created_at,
                                 original_sale_id, approved_by, member_id, age_verified, bill_number,
-                                staff_id, staff_name, started_at, device_id, age_check, receipt_key)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT (id) DO NOTHING`,
+                                staff_id, staff_name, started_at, device_id, age_check, receipt_key, note, discount_cents)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (id) DO NOTHING`,
             [s.id, store, s.registerId, s.shiftId ?? null, s.status, t.totalCents, t.gstCents, s.roundingCents, s.createdAt,
              s.originalSaleId ?? null, s.approvedBy ?? null, s.memberId ?? null, s.ageVerified, s.number ?? null,
              s.staffId ?? null, s.staffName ?? null, s.startedAt ?? null, req.deviceId || null,
-             s.ageVerified ? (s.ageCheck ?? null) : null, s.receiptKey ?? null],
+             s.ageVerified ? (s.ageCheck ?? null) : null, s.receiptKey ?? null, s.note || null, s.discountCents],
           );
           if (ins.rowCount === 0) {
             duplicates.push(s.id);
@@ -262,6 +289,34 @@ export const syncRoutes =
         );
       }
       return { accepted: body.data.refusals.map((r) => r.id) };
+    });
+
+    /**
+     * POST /v1/sync/drawer-opens — the drawer opened with no sale, and why.
+     * Idempotent on id.
+     */
+    app.post('/sync/drawer-opens', async (req, reply) => {
+      const store = storeId(req, reply);
+      if (!store) return;
+      const body = z.object({ opens: z.array(DrawerOpenInput).min(1).max(200) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: z.prettifyError(body.error) });
+      for (const d of body.data.opens) {
+        await pool.query(
+          `INSERT INTO drawer_opens (id, store_id, register_id, reason, staff_name, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`,
+          [d.id, store, d.registerId, d.reason, d.staffName ?? null, d.createdAt],
+        );
+      }
+      return { accepted: body.data.opens.map((d) => d.id) };
+    });
+
+    /** GET /v1/members/:id/account — what the member owes on pay later. */
+    app.get('/members/:id/account', async (req, reply) => {
+      const store = storeId(req, reply);
+      if (!store) return;
+      const id = z.string().min(1).max(64).safeParse((req.params as { id: string }).id);
+      if (!id.success) return reply.code(400).send({ error: 'bad member id' });
+      return { memberId: id.data, owedCents: await owedBy(pool, store, id.data) };
     });
 
     /**

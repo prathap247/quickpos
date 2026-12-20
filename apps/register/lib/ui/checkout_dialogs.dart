@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/money.dart';
 import '../data/member_repository.dart';
 import '../data/parked_sale_repository.dart';
+import '../domain/basket.dart' show BillDiscount;
 import '../domain/gift_card.dart';
 import '../domain/member.dart';
 import '../domain/product.dart';
@@ -72,6 +73,39 @@ class _MemberDialogState extends State<MemberDialog> {
     }
     final r = await widget.repo.search(q, limit: 200);
     if (mounted && seq == _seq) setState(() => _results = r);
+  }
+
+  /// Removes a member from the tills (kept in sales history). Asks first.
+  Future<void> _remove(Member m) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Remove ${m.name}?'),
+        content: const Text('They stop getting member prices. Their past bills are kept.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(key: const Key('member-remove-ok'), onPressed: () => Navigator.pop(c, true), child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.repo.save(Member(
+        id: m.id,
+        name: m.name,
+        phone: m.phone,
+        email: m.email,
+        cardCode: m.cardCode,
+        discountBp: m.discountBp,
+        active: false,
+      ));
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not remove: $e');
+      return;
+    }
+    // The bill loses the member if it was the one removed.
+    if (widget.current?.id == m.id && mounted) return Navigator.pop(context, RemoveMember());
+    await _search(_query.text);
   }
 
   /// Enter (or a card scanner): an exact card or phone, else the only match.
@@ -279,12 +313,19 @@ class _MemberDialogState extends State<MemberDialog> {
                 leading: _avatar(m),
                 title: Text(m.name, style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
                 subtitle: Text([m.phone, m.cardCode].whereType<String>().join(' · ')),
-                trailing: m.discountBp > 0
-                    ? Chip(
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (m.discountBp > 0)
+                    Chip(
                         key: Key('member-discount-${m.id}'),
                         label: Text('${m.discountText} off'),
-                        visualDensity: VisualDensity.compact)
-                    : const Icon(Icons.chevron_right),
+                        visualDensity: VisualDensity.compact),
+                  IconButton(
+                    key: Key('member-remove-${m.id}'),
+                    tooltip: 'Remove member',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () => _remove(m),
+                  ),
+                ]),
                 selected: current?.id == m.id,
                 onTap: () => Navigator.pop(context, PickMember(m)),
               );
@@ -657,4 +698,213 @@ class ReceiptView extends StatelessWidget {
       text,
     ]);
   }
+}
+
+/// Why the drawer is being opened with no sale. Null when cancelled.
+Future<String?> askDrawerReason(BuildContext context) =>
+    showDialog<String>(context: context, builder: (_) => const _DrawerReasonDialog());
+
+class _DrawerReasonDialog extends StatefulWidget {
+  const _DrawerReasonDialog();
+
+  @override
+  State<_DrawerReasonDialog> createState() => _DrawerReasonDialogState();
+}
+
+class _DrawerReasonDialogState extends State<_DrawerReasonDialog> {
+  static const reasons = ['Change for the till', 'Swap notes or coins for a customer', 'Fix wrong change', 'Cash taken to the safe'];
+  final _other = TextEditingController();
+
+  @override
+  void dispose() {
+    _other.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final t = _other.text.trim();
+    Navigator.pop(context, t.isEmpty ? null : t);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Why open the drawer?'),
+        content: SizedBox(
+          width: 400,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Text('This is kept with your name and shows on the owner site.'),
+              const SizedBox(height: 8),
+              for (final (i, r) in reasons.indexed)
+                ListTile(key: Key('drawer-reason-$i'), title: Text(r), onTap: () => Navigator.pop(context, r)),
+              TextField(
+                key: const Key('drawer-reason-other'),
+                controller: _other,
+                decoration: const InputDecoration(labelText: 'Something else'),
+                onSubmitted: (_) => _done(),
+              ),
+            ]),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(key: const Key('drawer-open-ok'), onPressed: _done, child: const Text('Open drawer')),
+        ],
+      );
+}
+
+/// What the bill discount dialog decided: a discount, or none (removed).
+class BillDiscountChoice {
+  const BillDiscountChoice(this.discount);
+  final BillDiscount? discount;
+}
+
+/// Asks for a discount on the whole bill: dollars off or a percentage.
+/// Null when cancelled.
+Future<BillDiscountChoice?> askBillDiscount(BuildContext context, {BillDiscount? current, required int totalCents}) =>
+    showDialog<BillDiscountChoice>(
+        context: context, builder: (_) => _BillDiscountDialog(current: current, totalCents: totalCents));
+
+class _BillDiscountDialog extends StatefulWidget {
+  const _BillDiscountDialog({this.current, required this.totalCents});
+  final BillDiscount? current;
+  final int totalCents;
+
+  @override
+  State<_BillDiscountDialog> createState() => _BillDiscountDialogState();
+}
+
+class _BillDiscountDialogState extends State<_BillDiscountDialog> {
+  late bool _percent = widget.current?.amountCents == null;
+  late final _c = TextEditingController(
+      text: widget.current == null
+          ? ''
+          : widget.current!.percentBp != null
+              ? (widget.current!.percentBp! / 100).toStringAsFixed(widget.current!.percentBp! % 100 == 0 ? 0 : 1)
+              : (widget.current!.amountCents! / 100).toStringAsFixed(2));
+  String? _error;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  BillDiscount? _parse() {
+    final text = _c.text.trim();
+    if (_percent) {
+      final v = double.tryParse(text);
+      if (v == null || v <= 0 || v > 100) return null;
+      return BillDiscount.percent((v * 100).round());
+    }
+    final cents = parseDollars(text);
+    if (cents == null || cents <= 0 || cents > widget.totalCents) return null;
+    return BillDiscount.amount(cents);
+  }
+
+  void _ok() {
+    final d = _parse();
+    if (d == null) {
+      setState(() => _error = _percent ? 'Type a percentage from 1 to 100' : 'Type an amount up to ${formatCents(widget.totalCents)}');
+      return;
+    }
+    Navigator.pop(context, BillDiscountChoice(d));
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Discount on the whole bill'),
+        content: SizedBox(
+          width: 400,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: true, label: Text('% off', key: Key('discount-percent'))),
+                ButtonSegment(value: false, label: Text('\$ off', key: Key('discount-dollars'))),
+              ],
+              selected: {_percent},
+              onSelectionChanged: (v) => setState(() {
+                _percent = v.first;
+                _error = null;
+              }),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('discount-value'),
+              controller: _c,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                prefixText: _percent ? null : '\$ ',
+                suffixText: _percent ? '%' : null,
+                errorText: _error,
+                helperText: 'Spread over the items, so GST stays right. Gift cards are left out.',
+              ),
+              onSubmitted: (_) => _ok(),
+            ),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, children: [
+              for (final p in [5, 10, 15, 20])
+                ActionChip(
+                  key: Key('discount-quick-$p'),
+                  label: Text('$p%'),
+                  onPressed: () => Navigator.pop(context, BillDiscountChoice(BillDiscount.percent(p * 100))),
+                ),
+            ]),
+          ]),
+        ),
+        actions: [
+          if (widget.current != null)
+            TextButton(
+              key: const Key('discount-remove'),
+              onPressed: () => Navigator.pop(context, const BillDiscountChoice(null)),
+              child: const Text('Remove discount'),
+            ),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(key: const Key('discount-ok'), onPressed: _ok, child: const Text('Apply')),
+        ],
+      );
+}
+
+/// A note on the whole bill, printed on the receipt. Null when cancelled;
+/// empty text removes the note.
+Future<String?> askBillNote(BuildContext context, {String? current}) =>
+    showDialog<String>(context: context, builder: (_) => _BillNoteDialog(current: current));
+
+class _BillNoteDialog extends StatefulWidget {
+  const _BillNoteDialog({this.current});
+  final String? current;
+
+  @override
+  State<_BillNoteDialog> createState() => _BillNoteDialogState();
+}
+
+class _BillNoteDialogState extends State<_BillNoteDialog> {
+  late final _c = TextEditingController(text: widget.current ?? '');
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Note on this bill'),
+        content: SizedBox(
+          width: 400,
+          child: TextField(
+            key: const Key('note-text'),
+            controller: _c,
+            autofocus: true,
+            maxLength: 500,
+            maxLines: 3,
+            decoration: const InputDecoration(hintText: 'Printed on the receipt, e.g. "Deliver Friday"'),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(key: const Key('note-ok'), onPressed: () => Navigator.pop(context, _c.text), child: const Text('Save note')),
+        ],
+      );
 }

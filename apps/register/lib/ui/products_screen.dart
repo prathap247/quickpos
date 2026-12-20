@@ -3,6 +3,9 @@ import 'package:uuid/uuid.dart';
 
 import '../core/money.dart';
 import '../domain/product.dart';
+import '../domain/stock.dart';
+import 'manager_approval.dart';
+import 'problems.dart';
 import '../import/product_import.dart';
 import '../services.dart';
 import 'import_screen.dart';
@@ -54,6 +57,46 @@ class _ProductsScreenState extends State<ProductsScreen> {
       builder: (_) => ProductEditScreen(repo: widget.services.products, newId: _newId, product: p),
     ));
     if (saved != null) _refresh();
+  }
+
+  /// Price, cost, margin and stock right from the list.
+  Future<void> _quickEdit(Product p) async {
+    final svc = widget.services;
+    final stock = svc.stock;
+    final onHand = _onHand[p.id] ?? 0;
+    final r = await showDialog<QuickEdit>(
+      context: context,
+      builder: (_) => QuickEditDialog(product: p, onHand: stock == null || p.soldByWeight || p.isPack ? null : onHand),
+    );
+    if (r == null || !mounted) return;
+    final change = r.onHand == null || stock == null ? 0 : r.onHand! - onHand;
+    String? who;
+    if (change != 0 && svc.staff != null) {
+      final m = await approveByManager(context, repo: svc.staff!, action: 'Change stock of ${p.name} from $onHand to ${r.onHand}');
+      if (m == null || !mounted) return;
+      who = m.name;
+    }
+    try {
+      if (r.priceCents != p.priceCents || r.costCents != p.costCents) {
+        await svc.products.upsertAll([p.copyWith(priceCents: r.priceCents, costCents: r.costCents)]);
+      }
+      if (change != 0) {
+        if (change.abs() > maxStockMove) throw StateError('that is too much for one entry');
+        await stock!.record(StockMove(
+          id: svc.newId(),
+          productId: p.id,
+          quantity: change,
+          reason: StockReason.stocktake,
+          note: 'Quick edit',
+          staffName: who,
+          createdAt: svc.clock(),
+        ));
+      }
+      svc.sync?.nudge();
+    } catch (e) {
+      if (mounted) tellCashier('${p.name} was not changed ($e). Try again.', context: context);
+    }
+    _refresh();
   }
 
   Future<void> _import() async {
@@ -119,20 +162,160 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   if (widget.services.stock != null) '${_onHand[p.id] ?? 0} on hand',
                   if (p.gstFree) 'GST-free',
                 ].join(' · ')),
-                trailing: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(formatCents(p.priceCents), style: Theme.of(context).textTheme.titleMedium),
-                    Text(formatBasisPoints(m),
-                        style: TextStyle(color: (m ?? 0) < 0 ? lossColor : profitColor)),
-                  ],
-                ),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(formatCents(p.priceCents), style: Theme.of(context).textTheme.titleMedium),
+                      Text(formatBasisPoints(m),
+                          style: TextStyle(color: (m ?? 0) < 0 ? lossColor : profitColor)),
+                    ],
+                  ),
+                  IconButton(
+                    key: Key('quick-edit-${p.id}'),
+                    tooltip: 'Quick edit',
+                    icon: const Icon(Icons.edit_note),
+                    onPressed: () => _quickEdit(p),
+                  ),
+                ]),
               );
             },
           ),
         ),
       ]),
+    );
+  }
+}
+
+/// What the quick edit dialog saved. [onHand] is null when stock was not shown.
+class QuickEdit {
+  const QuickEdit(this.priceCents, this.costCents, this.onHand);
+  final int priceCents;
+  final int costCents;
+  final int? onHand;
+}
+
+/// Sell price, cost and margin (typing a margin works out the price), and
+/// the count on hand.
+class QuickEditDialog extends StatefulWidget {
+  const QuickEditDialog({super.key, required this.product, this.onHand});
+  final Product product;
+  final int? onHand;
+
+  @override
+  State<QuickEditDialog> createState() => _QuickEditDialogState();
+}
+
+class _QuickEditDialogState extends State<QuickEditDialog> {
+  static String _plain(int c) => (c / 100).toStringAsFixed(2);
+  late final _price = TextEditingController(text: _plain(widget.product.priceCents));
+  late final _cost = TextEditingController(text: _plain(widget.product.costCents));
+  late final _margin = TextEditingController(text: _marginText());
+  late final _stock = TextEditingController(text: widget.onHand?.toString() ?? '');
+  String? _error;
+
+  String _marginText() {
+    final m = marginBasisPoints(
+        priceCents: parseDollars(_price.text) ?? 0, costCents: parseDollars(_cost.text) ?? 0, gstFree: widget.product.gstFree);
+    return m == null ? '' : (m / 100).toStringAsFixed(1);
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_price, _cost, _margin, _stock]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  /// A margin typed in: the sell price (GST included) that gives it.
+  void _fromMargin(String v) {
+    final m = double.tryParse(v.trim());
+    final cost = parseDollars(_cost.text);
+    if (m == null || cost == null || m >= 100 || m < -100) return;
+    final exSell = cost / (1 - m / 100);
+    final price = (widget.product.gstFree ? exSell : exSell * 1.1).round();
+    setState(() => _price.text = _plain(price));
+  }
+
+  void _save() {
+    final price = parseDollars(_price.text);
+    final cost = parseDollars(_cost.text);
+    final onHand = widget.onHand == null ? null : int.tryParse(_stock.text.trim());
+    if (price == null || price < 0 || cost == null || cost < 0) {
+      setState(() => _error = 'Check the price and cost');
+      return;
+    }
+    if (widget.onHand != null && onHand == null) {
+      setState(() => _error = 'Type the number on hand');
+      return;
+    }
+    Navigator.pop(context, QuickEdit(price, cost, onHand));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.product;
+    final below = isBelowCost(priceCents: parseDollars(_price.text) ?? 0, costCents: parseDollars(_cost.text) ?? 0, gstFree: p.gstFree);
+    return AlertDialog(
+      title: Text(p.name),
+      content: SizedBox(
+        width: 380,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(children: [
+            Expanded(
+              child: TextField(
+                key: const Key('quick-price'),
+                controller: _price,
+                autofocus: true,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'Sell price', prefixText: '\$ '),
+                onChanged: (_) => setState(() => _margin.text = _marginText()),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TextField(
+                key: const Key('quick-margin'),
+                controller: _margin,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                decoration: const InputDecoration(labelText: 'Margin', suffixText: '%'),
+                onChanged: _fromMargin,
+              ),
+            ),
+          ]),
+          TextField(
+            key: const Key('quick-cost'),
+            controller: _cost,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Cost (ex GST)', prefixText: '\$ '),
+            onChanged: (_) => setState(() => _margin.text = _marginText()),
+          ),
+          if (widget.onHand != null)
+            TextField(
+              key: const Key('quick-stock'),
+              controller: _stock,
+              keyboardType: const TextInputType.numberWithOptions(signed: true),
+              decoration: InputDecoration(
+                  labelText: 'On hand', helperText: 'Now ${widget.onHand}. A change is saved as a count (manager PIN).'),
+            ),
+          if (below)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('This price is below cost.', style: TextStyle(color: lossColor)),
+            ),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ),
+        ]),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(key: const Key('quick-save'), onPressed: _save, child: const Text('Save')),
+      ],
     );
   }
 }

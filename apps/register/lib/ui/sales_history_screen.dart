@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'checkout_dialogs.dart';
 import '../core/money.dart';
-import '../data/sale_repository.dart';
 import '../domain/refund.dart';
 import '../domain/sale.dart';
 import '../receipt/receipt_builder.dart';
@@ -25,14 +24,32 @@ class SalesHistoryScreen extends StatefulWidget {
   State<SalesHistoryScreen> createState() => _SalesHistoryScreenState();
 }
 
+/// Which days the bills list shows.
+enum BillDays {
+  today('Today'),
+  yesterday('Yesterday'),
+  week('Last 7 days'),
+  pick('Pick dates');
+
+  const BillDays(this.label);
+  final String label;
+}
+
 class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   final _search = TextEditingController();
-  List<SaleSummary> _sales = const [];
+  List<CompletedSale> _sales = const [];
   bool _loading = true;
+  var _days = BillDays.today;
+  DateTimeRange? _picked;
+  Tender? _tender;
+
+  /// null: bills and refunds; false: bills only; true: refunds only.
+  bool? _refunds;
 
   /// Bills with the typed number on other tills, once looked up.
   List<RemoteBill>? _other;
   bool _looking = false;
+  int _seq = 0;
 
   @override
   void initState() {
@@ -70,11 +87,38 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     }
   }
 
+  /// The days chosen, as local midnight to midnight.
+  (DateTime, DateTime) get _span {
+    final now = widget.services.clock();
+    final today = DateTime(now.year, now.month, now.day);
+    return switch (_days) {
+      BillDays.today => (today, today.add(const Duration(days: 1))),
+      BillDays.yesterday => (today.subtract(const Duration(days: 1)), today),
+      BillDays.week => (today.subtract(const Duration(days: 6)), today.add(const Duration(days: 1))),
+      BillDays.pick => (_picked?.start ?? today, (_picked?.end ?? today).add(const Duration(days: 1))),
+    };
+  }
+
   Future<void> _load() async {
     _other = null;
+    final seq = ++_seq;
+    final repo = widget.services.sales;
     final n = int.tryParse(_search.text.trim());
-    final r = await widget.services.sales.recent(limit: 100, number: n);
-    if (mounted) {
+    List<CompletedSale> r;
+    try {
+      if (n != null) {
+        r = [
+          for (final s in await repo.recent(limit: 20, number: n)) ?(await repo.byId(s.id)),
+        ];
+      } else {
+        final (from, to) = _span;
+        r = await repo.between(from, to);
+      }
+    } catch (e) {
+      if (mounted) tellCashier('Could not read the bills ($e).', context: context);
+      r = const [];
+    }
+    if (mounted && seq == _seq) {
       setState(() {
         _sales = r;
         _loading = false;
@@ -82,37 +126,146 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     }
   }
 
+  List<CompletedSale> get _shown => [
+        for (final s in _sales)
+          if ((_refunds == null || s.isRefund == _refunds) && (_tender == null || s.payments.any((p) => p.tender == _tender))) s
+      ];
+
+  Future<void> _pickDates() async {
+    final now = widget.services.clock();
+    final r = await showDateRangePicker(
+      context: context,
+      firstDate: now.subtract(const Duration(days: 730)),
+      lastDate: now,
+      initialDateRange: _picked,
+    );
+    if (r == null) return;
+    setState(() {
+      _picked = r;
+      _days = BillDays.pick;
+    });
+    _load();
+  }
+
+  Future<void> _reprint(CompletedSale s) async {
+    final svc = widget.services;
+    final original = s.originalSaleId == null ? null : await svc.sales.byId(s.originalSaleId!);
+    final ok = await svc.hardware.tryPrint(svc.receipts.build(s, originalNumber: original?.number, copy: true));
+    if (mounted) tellCashier(ok ? 'Copy of ${s.isRefund ? 'refund' : 'bill'} ${s.number} printed' : printerProblem, context: context, error: !ok);
+  }
+
+  String _payLabel(CompletedSale s) => {for (final p in s.payments) if (!p.cashOut) p.label}.join(' + ');
+
+  Widget _filters(BuildContext context) {
+    String dates() {
+      final p = _picked;
+      if (_days != BillDays.pick || p == null) return _days.label;
+      String d(DateTime t) => '${t.day}/${t.month}';
+      return p.start == p.end ? d(p.start) : '${d(p.start)} to ${d(p.end)}';
+    }
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(children: [
+        PopupMenuButton<BillDays>(
+          key: const Key('bills-days'),
+          tooltip: 'Days',
+          onSelected: (d) {
+            if (d == BillDays.pick) {
+              _pickDates();
+              return;
+            }
+            setState(() => _days = d);
+            _load();
+          },
+          itemBuilder: (_) => [for (final d in BillDays.values) PopupMenuItem(value: d, key: Key('bills-days-${d.name}'), child: Text(d.label))],
+          child: Chip(avatar: const Icon(Icons.calendar_today, size: 18), label: Text(dates())),
+        ),
+        const SizedBox(width: 8),
+        PopupMenuButton<Tender?>(
+          key: const Key('bills-tender'),
+          tooltip: 'Paid by',
+          onSelected: (t) => setState(() => _tender = t),
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: null, child: Text('Any payment')),
+            for (final t in Tender.values) PopupMenuItem(value: t, key: Key('bills-tender-${t.name}'), child: Text(t.label)),
+          ],
+          child: Chip(avatar: const Icon(Icons.payments_outlined, size: 18), label: Text(_tender?.label ?? 'Any payment')),
+        ),
+        const SizedBox(width: 8),
+        SegmentedButton<bool?>(
+          key: const Key('bills-status'),
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: null, label: Text('All')),
+            ButtonSegment(value: false, label: Text('Bills', key: Key('bills-status-sales'))),
+            ButtonSegment(value: true, label: Text('Refunds', key: Key('bills-status-refunds'))),
+          ],
+          selected: {_refunds},
+          onSelectionChanged: (v) => setState(() => _refunds = v.first),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final shown = _shown;
+    final searching = int.tryParse(_search.text.trim()) != null;
+    final total = shown.fold(0, (a, s) => a + s.totalCents);
     return Scaffold(
       appBar: AppBar(title: const Text('Bills')),
       body: Column(children: [
         Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
           child: TextField(
             key: const Key('sales-search'),
             controller: _search,
             keyboardType: TextInputType.number,
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search),
-              hintText: MediaQuery.sizeOf(context).width < 600 ? 'Bill number' : 'Bill number (leave empty for recent bills)',
+              hintText: MediaQuery.sizeOf(context).width < 600 ? 'Bill number' : 'Bill number (leave empty to list by day)',
             ),
             onChanged: (_) => _load(),
           ),
         ),
+        if (!searching) _filters(context),
+        if (!searching && !_loading)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('${shown.length} ${shown.length == 1 ? 'bill' : 'bills'} · ${formatCents(total)}',
+                  key: const Key('bills-summary'), style: t.titleSmall),
+            ),
+          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
               : ListView(children: [
-                  if (_sales.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('No bills found on this till'))),
-                  for (final s in _sales) ...[
+                  if (shown.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('No bills found on this till'))),
+                  for (final s in shown) ...[
                     ListTile(
                       key: Key('sale-${s.number}'),
-                      leading: Icon(s.isRefund ? Icons.undo : Icons.receipt_long_outlined),
-                      title: Text('${s.isRefund ? 'Refund' : 'Bill'} ${s.number}'),
-                      subtitle: Text(_when(s.createdAt)),
-                      trailing: Text(formatCents(s.totalCents), style: t.titleMedium),
+                      leading: Icon(s.isRefund ? Icons.undo : s.isAccountPayment ? Icons.schedule : Icons.receipt_long_outlined),
+                      title: Text('${s.isRefund ? 'Refund' : s.isAccountPayment ? 'Pay later payment' : 'Bill'} ${s.number}'),
+                      subtitle: Text([
+                        _when(s.createdAt),
+                        _payLabel(s),
+                        if (s.memberName != null) s.memberName!,
+                        if (s.staffName != null) s.staffName!,
+                      ].where((x) => x.isNotEmpty).join(' · ')),
+                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Text(formatCents(s.isAccountPayment ? s.payments.first.amountCents : s.totalCents), style: t.titleMedium),
+                        IconButton(
+                          key: Key('reprint-${s.number}'),
+                          tooltip: 'Reprint',
+                          icon: const Icon(Icons.print_outlined),
+                          onPressed: () => _reprint(s),
+                        ),
+                      ]),
                       onTap: () async {
                         await Navigator.of(context).push(MaterialPageRoute(
                             builder: (_) => SaleDetailScreen(services: widget.services, saleId: s.id, session: widget.session)));
@@ -121,7 +274,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     ),
                     const Divider(height: 1),
                   ],
-                  if (int.tryParse(_search.text.trim()) != null && widget.services.sync != null) ...[
+                  if (searching && widget.services.sync != null) ...[
                     if (_other == null)
                       Padding(
                         padding: const EdgeInsets.all(12),

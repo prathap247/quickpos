@@ -217,6 +217,19 @@ class SyncService {
     }
   }
 
+  /// What a member owes on pay later. Null when this till is not
+  /// connected; throws [ApiException] when the server can't be reached.
+  Future<int?> owedBy(String memberId) async {
+    final c = await config();
+    if (c == null) return null;
+    final client = _clientFor(c.url, c.deviceKey);
+    try {
+      return await client.owedBy(memberId);
+    } finally {
+      client.close();
+    }
+  }
+
   /// The customer's receipt link for a bill, or null when not connected.
   Future<String?> receiptUrl(String saleId, String? key) async {
     if (key == null) return null;
