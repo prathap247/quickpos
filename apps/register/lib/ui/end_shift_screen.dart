@@ -6,6 +6,7 @@ import '../domain/shift.dart';
 import '../hardware/hardware.dart';
 import '../receipt/shift_report.dart';
 import 'cash_count_editor.dart';
+import 'problems.dart';
 import 'theme.dart';
 
 /// Clock out. The drawer is counted blind first, so the expected figure
@@ -54,7 +55,16 @@ class _EndShiftScreenState extends State<EndShiftScreen> {
 
   Future<void> _review() async {
     setState(() => _busy = true);
-    final t = await widget.totals();
+    final ShiftTotals t;
+    try {
+      t = await widget.totals();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        tellCashier('Could not add up this shift ($e). Try again.', context: context);
+      }
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _totals = t;

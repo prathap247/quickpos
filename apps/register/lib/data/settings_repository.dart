@@ -1,3 +1,5 @@
+import 'dart:developer' as dev;
+
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../domain/store.dart';
@@ -15,14 +17,31 @@ abstract class SettingsRepository {
   Future<String?> get(String key);
   Future<void> set(String key, String? value);
 
+  /// Null when not set, or when the saved value cannot be read: a damaged
+  /// setting must not stop the till from starting.
   Future<StoreInfo?> store() async {
     final s = await get('store_info');
-    return s == null ? null : StoreInfo.fromJson(s);
+    if (s == null) return null;
+    try {
+      return StoreInfo.fromJson(s);
+    } catch (e, st) {
+      dev.log('store details could not be read', error: e, stackTrace: st, name: 'quickpos');
+      return null;
+    }
   }
 
   Future<void> saveStore(StoreInfo s) => set('store_info', s.toJson());
 
-  Future<PrinterSettings> printer() async => PrinterSettings.fromJson(await get('printer'));
+  /// The saved printer, or no printer if the setting cannot be read.
+  Future<PrinterSettings> printer() async {
+    final s = await get('printer');
+    try {
+      return PrinterSettings.fromJson(s);
+    } catch (e, st) {
+      dev.log('printer setting could not be read', error: e, stackTrace: st, name: 'quickpos');
+      return const PrinterSettings();
+    }
+  }
 
   Future<void> savePrinter(PrinterSettings p) => set('printer', p.toJson());
 }

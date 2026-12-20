@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { buildApp } from '../src/app.ts';
-import { createPool } from '../src/db/pool.ts';
+import { createPool, inTransaction } from '../src/db/pool.ts';
 import { migrate } from '../src/db/migrate.ts';
 import { changeEmail, createStore, revokeDevice, setPassword } from '../src/auth/accounts.ts';
 import { hashKey, newDeviceKey } from '../src/auth/crypto.ts';
@@ -876,5 +876,64 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     r = await app.inject({ method: 'POST', url: '/owner/login', headers: { 'content-type': 'application/x-www-form-urlencoded' }, payload: enc({ email: 'corner@test.example', password: 'corner pass 5' }) });
     r = await app.inject({ url: '/owner/today', headers: { cookie: String(r.headers['set-cookie']).split(';')[0]! } });
     assert.doesNotMatch(r.body, /Front till|<b>Sam<\/b>/);
+  });
+
+  test('a mangled sign-in cookie shows the sign-in page, not a server error', async () => {
+    const r = await app.inject({ url: '/owner', headers: { cookie: 'qp_owner=%E0%A4%A' } });
+    assert.equal(r.statusCode, 200);
+    assert.match(r.body, /password/i);
+  });
+
+  test('a transaction that fails is rolled back and its connection is not reused half-done', async () => {
+    await pool.query('CREATE TABLE IF NOT EXISTS tx_probe (id text PRIMARY KEY)');
+    await assert.rejects(
+      inTransaction(pool, async (c) => {
+        await c.query(`INSERT INTO tx_probe VALUES ('a')`);
+        await c.query('SELECT 1/0');
+      }),
+      /division by zero/,
+    );
+    // A refused save (returns an error message) rolls back too.
+    const err = await inTransaction(pool, async (c) => {
+      await c.query(`INSERT INTO tx_probe VALUES ('b')`);
+      return 'refused';
+    }, (e) => !e);
+    assert.equal(err, 'refused');
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM tx_probe')).rows[0].n, 0);
+    // Every pooled connection still works (none is stuck in an aborted transaction).
+    await Promise.all(Array.from({ length: 10 }, () => pool.query('SELECT 1')));
+    await pool.query('DROP TABLE tx_probe');
+  });
+
+  test('low stock emails: one store failing does not stop the others', async () => {
+    await pool.query(`UPDATE stores SET alert_emails = '{}'`);
+    await pool.query(`UPDATE stores SET alert_emails = '{boss@test.example}', alert_hour = 0, alert_last_sent_on = NULL, timezone = 'Australia/Sydney' WHERE id IN ('store-test', 'other')`);
+    await pool.query(`INSERT INTO products (id, store_id, name, price_cents, cost_cents, reorder_at) VALUES ('p-low-a', 'store-test', 'Low A', 100, 50, 5), ('p-low-b', 'other', 'Low B', 100, 50, 5) ON CONFLICT (id) DO NOTHING`);
+    // A pool that fails every query about store "other" except the failure log.
+    const flaky = new Proxy(pool, {
+      get(target, prop) {
+        if (prop !== 'query') return Reflect.get(target, prop);
+        return (text: string, params?: unknown[]) => {
+          if (Array.isArray(params) && params[0] === 'other' && !/alert_log/.test(text)) return Promise.reject(new Error('connection reset'));
+          return target.query(text, params);
+        };
+      },
+    });
+    const box = new MemoryMailer('Test');
+    const sent = await runDueAlerts(flaky, box, undefined, new Date('2026-12-22T09:00:00+11:00'));
+    assert.deepEqual(sent, ['store-test']);
+    assert.equal(box.sent.length, 1);
+    const log = (await pool.query(`SELECT status, error FROM alert_log WHERE store_id = 'other' ORDER BY id DESC LIMIT 1`)).rows[0];
+    assert.equal(log.status, 'failed');
+    assert.match(log.error, /connection reset/);
+    await pool.query(`UPDATE stores SET alert_emails = '{}' WHERE id IN ('store-test', 'other')`);
+  });
+
+  test('a big weighed delivery (over a tonne in grams) is accepted', async () => {
+    const put = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [{ id: 'p-flour', name: 'Flour bulk', priceCents: 300, costCents: 100, soldByWeight: true }] } });
+    assert.equal(put.statusCode, 200, put.body);
+    const r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: h, payload: { moves: [{ id: 'mv-flour', productId: 'p-flour', quantity: 2_000_000, reason: 'receive', createdAt: '2026-12-20T09:00:00+11:00' }] } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.deepEqual(r.json().accepted, ['mv-flour']);
   });
 });

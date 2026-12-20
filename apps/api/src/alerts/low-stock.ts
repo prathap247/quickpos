@@ -118,8 +118,24 @@ export async function runDueAlerts(pool: pg.Pool, mailer: Mailer, publicUrl?: st
       RETURNING id`,
     [now.toISOString()],
   );
-  for (const { id } of due.rows) await sendLowStockAlert(pool, mailer, id, { publicUrl });
-  return due.rows.map((r) => r.id);
+  // One store's problem (bad data, database hiccup) must not stop the others:
+  // their day is already claimed, so a skipped store would get no email today.
+  const sent: string[] = [];
+  for (const { id } of due.rows) {
+    try {
+      await sendLowStockAlert(pool, mailer, id, { publicUrl });
+      sent.push(id);
+    } catch (e) {
+      console.error(`low stock email for store ${id} failed:`, e instanceof Error ? e.message : e);
+      await pool
+        .query(`INSERT INTO alert_log (store_id, recipients, items, status, error) VALUES ($1, '{}', 0, 'failed', $2)`, [
+          id,
+          (e instanceof Error ? e.message : String(e)).slice(0, 500),
+        ])
+        .catch(() => {});
+    }
+  }
+  return sent;
 }
 
 /** Checks every few minutes. Returns a stop function. */

@@ -35,7 +35,13 @@ export interface Owner {
 function readCookie(req: FastifyRequest, name: string): string | undefined {
   for (const part of (req.headers.cookie ?? '').split(';')) {
     const [k, ...v] = part.trim().split('=');
-    if (k === name) return decodeURIComponent(v.join('='));
+    if (k !== name) continue;
+    try {
+      return decodeURIComponent(v.join('='));
+    } catch {
+      // A mangled cookie (old browser, extension) means signed out, not a crash.
+      return undefined;
+    }
   }
   return undefined;
 }

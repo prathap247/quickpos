@@ -18,6 +18,10 @@ enum StockReason {
 /// Ready-made notes for an adjustment, so reports group them.
 const adjustNotes = ['Damaged', 'Expired', 'Stolen', 'Found', 'Other'];
 
+/// The most one stock move can change (units, or grams for weighed items):
+/// the server refuses more, so the till never queues a move it would park.
+const maxStockMove = 10000000;
+
 class StockMove {
   const StockMove({
     required this.id,

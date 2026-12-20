@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/money.dart';
 import '../data/product_repository.dart';
 import '../domain/product.dart';
+import 'problems.dart';
 import 'theme.dart';
 
 /// Add or change one product. Used at the front desk when a delivery brings
@@ -69,12 +70,23 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       .toList();
 
   Future<void> _save() async {
+    if (_saving) return;
     setState(() {
       _barcodeError = null;
       _packError = null;
     });
     if (!_form.currentState!.validate()) return;
     setState(() => _saving = true);
+    try {
+      await _checkAndSave();
+    } catch (e) {
+      if (mounted) tellCashier('The product was not saved ($e). Try again.', context: context);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _checkAndSave() async {
     final id = p?.id ?? widget.newId();
     // A pack: find its single by barcode, or by an exact name.
     String? packOf;
@@ -126,7 +138,7 @@ class _ProductEditScreenState extends State<ProductEditScreen> {
       ageRestricted: _ageRestricted,
       soldByWeight: packOf == null && _byWeight,
       packOfId: packOf,
-      packUnits: packOf == null ? null : int.parse(_packUnits.text.trim()),
+      packUnits: packOf == null ? null : int.tryParse(_packUnits.text.trim()),
     );
     await widget.repo.upsertAll([product]);
     if (mounted) Navigator.of(context).pop(product);

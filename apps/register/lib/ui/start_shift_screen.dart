@@ -4,6 +4,7 @@ import '../core/money.dart';
 import '../domain/shift.dart';
 import '../domain/staff.dart';
 import 'cash_count_editor.dart';
+import 'problems.dart';
 
 /// Clock in: count the float in the drawer before the first sale.
 class StartShiftScreen extends StatefulWidget {
@@ -43,8 +44,15 @@ class _StartShiftScreenState extends State<StartShiftScreen> {
                       ? null
                       : () async {
                           setState(() => _busy = true);
-                          await widget.onStart(_float);
-                          if (mounted) setState(() => _busy = false);
+                          try {
+                            await widget.onStart(_float);
+                          } catch (e) {
+                            if (context.mounted) {
+                              tellCashier('Could not start the shift on this till ($e). Try again.', context: context);
+                            }
+                          } finally {
+                            if (mounted) setState(() => _busy = false);
+                          }
                         },
                   child: Text('Start shift with ${formatCents(_float.totalCents)} float'),
                 ),

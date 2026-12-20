@@ -126,15 +126,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final label = await askParkLabel(context);
     if (label == null || !mounted) return _queryFocus.requestFocus();
     final svc = widget.services;
-    await svc.parked.park(ParkedSale(
-      id: svc.newId(),
-      lines: _basket.lines,
-      createdAt: svc.clock(),
-      label: label.isEmpty ? null : label,
-      staffName: widget.session?.staff.name,
-      member: _basket.member,
-      ageVerified: _basket.ageVerified,
-    ));
+    try {
+      await svc.parked.park(ParkedSale(
+        id: svc.newId(),
+        lines: _basket.lines,
+        createdAt: svc.clock(),
+        label: label.isEmpty ? null : label,
+        staffName: widget.session?.staff.name,
+        member: _basket.member,
+        ageVerified: _basket.ageVerified,
+      ));
+    } catch (e) {
+      // The basket is only cleared once the parked copy is safely on disk.
+      if (mounted) tellCashier('Could not park this sale ($e). It is still on screen.', context: context);
+      return _queryFocus.requestFocus();
+    }
     _basket.clear();
     await _countParked();
     if (mounted) {
@@ -153,31 +159,46 @@ class _RegisterScreenState extends State<RegisterScreen> {
         ..showSnackBar(const SnackBar(content: Text('Finish or park the current sale first')));
       return;
     }
-    final parked = await svc.parked.all();
+    final List<ParkedSale> parked;
+    try {
+      parked = await svc.parked.all();
+    } catch (e) {
+      if (mounted) tellCashier('Could not read the parked sales ($e). Try again.', context: context);
+      return;
+    }
     if (!mounted) return;
     final id = await pickParkedSale(context, parked);
     if (id != null) {
-      final s = await svc.parked.take(id);
-      if (s != null) {
-        // Lines come back with their product so a member change re-prices them.
-        final lines = <BasketLine>[];
-        for (final l in s.lines) {
-          final p = await svc.products.byId(l.productId);
-          lines.add(p == null
-              ? l
-              : l.isWeighed
-                  ? (BasketLine.weighed(l.lineId, p,
-                      grams: l.weightGrams!,
-                      labelPriceCents: l.labelPriceCents,
-                      perKg: PriceChoice(l.perKgCents ?? p.priceCents, l.priceNote))
-                    ..unitPriceCents = l.unitPriceCents)
-                  : (BasketLine.fromProduct(l.lineId, p, PriceChoice(l.autoPriceCents, l.priceNote))
-                    ..quantity = l.quantity
-                    ..unitPriceCents = l.unitPriceCents));
+      ParkedSale? s;
+      try {
+        s = await svc.parked.take(id);
+        if (s != null) {
+          // Lines come back with their product so a member change re-prices them.
+          final lines = <BasketLine>[];
+          for (final l in s.lines) {
+            final p = await svc.products.byId(l.productId);
+            lines.add(p == null
+                ? l
+                : l.isWeighed
+                    ? (BasketLine.weighed(l.lineId, p,
+                        grams: l.weightGrams!,
+                        labelPriceCents: l.labelPriceCents,
+                        perKg: PriceChoice(l.perKgCents ?? p.priceCents, l.priceNote))
+                      ..unitPriceCents = l.unitPriceCents)
+                    : (BasketLine.fromProduct(l.lineId, p, PriceChoice(l.autoPriceCents, l.priceNote))
+                      ..quantity = l.quantity
+                      ..unitPriceCents = l.unitPriceCents));
+          }
+          _basket.restore(lines, member: s.member, ageVerified: s.ageVerified);
         }
-        _basket.restore(lines, member: s.member, ageVerified: s.ageVerified);
+      } catch (e) {
+        // Taken off the parked list but not back on the basket: park it again
+        // so the customer's items are never lost.
+        final lost = s;
+        if (lost != null && _basket.isEmpty) await svc.parked.park(lost).catchError((Object _) {});
+        if (mounted) tellCashier('Could not bring back the parked sale ($e). It is still parked; try again.', context: context);
       }
-      await _countParked();
+      await _countParked().catchError((Object _) {});
     }
     _queryFocus.requestFocus();
   }
@@ -385,7 +406,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _queryFocus.requestFocus();
         return;
       }
-      line = _basket.addWeighed(p, grams: grams, labelPriceCents: label?.priceCents);
+      try {
+        line = _basket.addWeighed(p, grams: grams, labelPriceCents: label?.priceCents);
+      } on ArgumentError {
+        // A price label for an item with no per-kg price, or a zero weight.
+        if (mounted) {
+          tellCashier(
+              'Could not work out the weight of ${p.name}. Check its price per kg on the product, or type the weight.',
+              context: context);
+        }
+        _queryFocus.requestFocus();
+        return;
+      }
     } else {
       line = _basket.add(p);
       if (times > 1) _basket.setQuantity(line.lineId, line.quantity + times - 1);
@@ -458,36 +490,41 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (openOnPay && !await svc.hardware.tryOpenDrawer() && mounted) tellCashier(drawerProblem, context: context);
     if (!mounted) return;
     _paying = true;
-    final sale = await Navigator.of(context).push<CompletedSale>(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => PaymentScreen(
-          totalCents: _basket.totalCents,
-          terminal: svc.hardware.terminal,
-          newId: svc.newId,
-          quick: quick,
-          printed: printAll,
-          onPrint: printIt,
-          onComplete: (plan) async {
-            final s = svc.checkout.sale(_basket, plan,
-                number: await svc.sales.nextNumber(),
-                shiftId: widget.session?.shift.id,
-                staffId: widget.session?.staff.id,
-                staffName: widget.session?.staff.name);
-            await svc.sales.save(s);
-            svc.sync?.nudge();
-            final receipt = svc.receipts.build(s);
-            // A printer or drawer fault must never lose a saved sale.
-            if (!openOnPay && s.payments.any((p) => p.inDrawer) && !await svc.hardware.tryOpenDrawer()) {
-              tellCashier(drawerProblem);
-            }
-            final printed = printAll && await printIt(receipt);
-            return (s, receipt, printed);
-          },
+    final CompletedSale? sale;
+    try {
+      sale = await Navigator.of(context).push<CompletedSale>(
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => PaymentScreen(
+            totalCents: _basket.totalCents,
+            terminal: svc.hardware.terminal,
+            newId: svc.newId,
+            quick: quick,
+            printed: printAll,
+            onPrint: printIt,
+            onComplete: (plan) async {
+              final s = svc.checkout.sale(_basket, plan,
+                  number: await svc.sales.nextNumber(),
+                  shiftId: widget.session?.shift.id,
+                  staffId: widget.session?.staff.id,
+                  staffName: widget.session?.staff.name);
+              await svc.sales.save(s);
+              svc.sync?.nudge();
+              final receipt = svc.receipts.build(s);
+              // A printer or drawer fault must never lose a saved sale.
+              if (!openOnPay && s.payments.any((p) => p.inDrawer) && !await svc.hardware.tryOpenDrawer()) {
+                tellCashier(drawerProblem);
+              }
+              final printed = printAll && await printIt(receipt);
+              return (s, receipt, printed);
+            },
+          ),
         ),
-      ),
-    );
-    _paying = false;
+      );
+    } finally {
+      // Pay must never stay dead after an error.
+      _paying = false;
+    }
     if (sale != null) {
       _loadQuickKeys();
       _basket.clear();

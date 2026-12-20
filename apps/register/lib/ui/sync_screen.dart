@@ -115,9 +115,15 @@ class _SyncScreenState extends State<SyncScreen> {
       _busy = true;
       _message = null;
     });
-    final m = await job();
-    final c = await widget.sync.config();
-    final f = await widget.sync.failures();
+    String? m;
+    try {
+      m = await job();
+    } catch (e) {
+      m = 'That did not work ($e). Check the connection and try again.';
+    }
+    // The screen must unlock even if reading the status fails too.
+    final c = await widget.sync.config().catchError((Object _) => _config);
+    final f = await widget.sync.failures().catchError((Object _) => _failures);
     if (mounted) {
       setState(() {
         _busy = false;

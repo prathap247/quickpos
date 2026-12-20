@@ -28,7 +28,8 @@ export async function migrate(pool: pg.Pool): Promise<string[]> {
         await client.query('COMMIT');
         applied.push(f);
       } catch (e) {
-        await client.query('ROLLBACK');
+        // Report the migration's own error even if the rollback fails too.
+        await client.query('ROLLBACK').catch(() => {});
         throw new Error(`migration ${f} failed: ${(e as Error).message}`);
       }
     }
@@ -43,5 +44,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const pool = createPool();
   migrate(pool)
     .then((a) => console.log(a.length ? `applied: ${a.join(', ')}` : 'up to date'))
+    .catch((e: Error) => {
+      console.error(e.message);
+      process.exitCode = 1;
+    })
     .finally(() => pool.end());
 }

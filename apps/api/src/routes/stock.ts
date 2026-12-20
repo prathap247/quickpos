@@ -14,8 +14,9 @@ export const StockMoveInput = z.object({
   quantity: z
     .number()
     .int()
-    .min(-1_000_000)
-    .max(1_000_000)
+    // Grams for weighed products: up to 10 tonnes, the same limit as a sale line.
+    .min(-10_000_000)
+    .max(10_000_000)
     .refine((q) => q !== 0, 'quantity must not be 0'),
   reason: z.enum(['receive', 'adjust', 'stocktake']),
   note: z.string().max(200).nullish(),

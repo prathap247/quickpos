@@ -79,8 +79,22 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   Future<void> _import() async {
-    setState(() => _busy = true);
-    final n = await widget.importer.apply(_plan!);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final int n;
+    try {
+      n = await widget.importer.apply(_plan!);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = 'The products were not saved ($e). Nothing was changed; try again.';
+        });
+      }
+      return;
+    }
     if (!mounted) return;
     Navigator.of(context).pop(n);
   }

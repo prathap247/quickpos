@@ -117,22 +117,32 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
 
   Future<void> _save() async {
     if (_name.text.trim().isEmpty) return setState(() => _message = 'Enter the store name');
-    setState(() => _busy = true);
-    s.store = _store;
-    await s.settings.saveStore(_store);
-    await s.settings.set('auto_lock_minutes', '$_lockMinutes');
-    await s.settings.set('scale_label', _scale.name);
-    await s.settings.set(drawerOnPaySetting, _drawerOnPay ? 'pay' : 'complete');
-    await s.settings.set(printReceiptsSetting, _printAll ? 'always' : 'ask');
-    final term = s.hardware.terminal;
-    if (term is SwitchableTerminal && _card != null) {
-      term.mode = _card!;
-      await s.settings.set('card_machine', _card!.name);
-    }
-    final np = s.networkPrinter;
-    if (np != null) {
-      np.settings = _printer;
-      await s.settings.savePrinter(_printer);
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      // Save first; the running till only switches once the settings are on disk.
+      await s.settings.saveStore(_store);
+      await s.settings.set('auto_lock_minutes', '$_lockMinutes');
+      await s.settings.set('scale_label', _scale.name);
+      await s.settings.set(drawerOnPaySetting, _drawerOnPay ? 'pay' : 'complete');
+      await s.settings.set(printReceiptsSetting, _printAll ? 'always' : 'ask');
+      final term = s.hardware.terminal;
+      if (term is SwitchableTerminal && _card != null) await s.settings.set('card_machine', _card!.name);
+      final np = s.networkPrinter;
+      if (np != null) await s.settings.savePrinter(_printer);
+      s.store = _store;
+      if (term is SwitchableTerminal && _card != null) term.mode = _card!;
+      if (np != null) np.settings = _printer;
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _message = 'Could not save the settings on this till ($e). Try again.';
+        });
+      }
+      return;
     }
     if (mounted) Navigator.pop(context);
   }
@@ -143,8 +153,14 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
     setState(() => _busy = true);
     final old = np.settings;
     np.settings = _printer;
-    final err = await np.test(_store);
-    np.settings = old;
+    String? err;
+    try {
+      err = await np.test(_store);
+    } catch (e) {
+      err = 'The test slip did not print ($e).';
+    } finally {
+      np.settings = old;
+    }
     if (mounted) {
       setState(() {
         _busy = false;

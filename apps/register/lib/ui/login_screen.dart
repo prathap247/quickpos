@@ -46,7 +46,13 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _submit() async {
     if (_busy || _pin.length < pinLength) return;
     setState(() => _busy = true);
-    final error = await widget.onPin(_pin);
+    String? error;
+    try {
+      error = await widget.onPin(_pin);
+    } catch (e) {
+      // Never leave the keypad locked: the cashier must be able to try again.
+      error = 'Could not check the PIN on this till ($e). Try again.';
+    }
     if (!mounted) return;
     setState(() {
       _busy = false;
