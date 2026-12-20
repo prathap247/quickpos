@@ -39,6 +39,9 @@ export function buildApp({ pool, logger = true, trustProxy = false, mailer, publ
 
   app.setErrorHandler(errorHandler);
 
+  // The bare address is what owners type: send them to the owner site.
+  app.get('/', async (_req, reply) => reply.redirect('/owner', 302));
+
   app.get('/health', async (_req, reply) => {
     try {
       await pool.query('SELECT 1');

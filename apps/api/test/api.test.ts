@@ -50,6 +50,12 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
 
   const cola = { id: 'p-cola', name: 'Cola 1.25L', priceCents: 350, costCents: 160, barcodes: ['9300675024235'] };
 
+  test('the bare address goes to the owner site', async () => {
+    const r = await app.inject({ url: '/' });
+    assert.equal(r.statusCode, 302);
+    assert.equal(r.headers.location, '/owner');
+  });
+
   test('health', async () => {
     const r = await app.inject({ url: '/health' });
     assert.equal(r.statusCode, 200);
