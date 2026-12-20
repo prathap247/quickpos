@@ -1080,4 +1080,26 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     const best = JSON.parse(await runAskTool(pool, 'store-test', 'Australia/Sydney', 'sales_breakdown', { from: '2026-12-01', to: '2026-12-31', by: 'product', order: 'most', limit: 5 }));
     assert.ok(best.length > 0);
   });
+  test('owner removes a member (hidden from tills, history kept) and can undo', async () => {
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    const ct = { 'content-type': 'application/x-www-form-urlencoded' };
+    let r = await app.inject({ method: 'POST', url: '/owner/login', headers: ct, payload: enc({ email: 'owner@test.example', password: 'correct horse 1' }) });
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    const post = (url: string, o: Record<string, string> = {}) => app.inject({ method: 'POST', url, headers: { ...ct, cookie }, payload: enc(o) });
+    r = await post('/owner/members', { name: 'Gone Soon', phone: '0499 111 222', fid: '33333333-2222-4333-8444-555555555555' });
+    assert.equal(r.statusCode, 303, r.body);
+    const id = '33333333-2222-4333-8444-555555555555';
+    r = await post(`/owner/members/${id}/remove`);
+    assert.equal(r.statusCode, 200);
+    assert.match(r.body, /Removed Gone Soon/);
+    assert.doesNotMatch(r.body.split('Removed Gone Soon')[1]!, /Gone Soon/, 'no longer listed');
+    r = await app.inject({ url: '/v1/members', headers: h });
+    const m = r.json().members.find((x: { id: string }) => x.id === id);
+    assert.equal(m?.active, false, 'tills get the removal');
+    r = await post(`/owner/members/${id}/restore`);
+    assert.equal(r.statusCode, 303);
+    assert.equal((await pool.query('SELECT active FROM members WHERE id = $1', [id])).rows[0].active, true);
+    r = await post('/owner/members/nope/remove');
+    assert.match(r.body, /not found/);
+  });
 });

@@ -427,7 +427,7 @@ export const backOfficeRoutes =
     });
 
     // ---- members ----------------------------------------------------------
-    async function membersPage(o: Owner, q: string, saved?: string, error?: string, form: Form = {}) {
+    async function membersPage(o: Owner, q: string, saved?: string, error?: string, form: Form = {}, removed?: { id: string; name: string }) {
       const { rows } = await pool.query<{ id: string; name: string; phone: string | null; email: string | null; card_code: string | null; discount_bp: number; joined: string; visits: string; spent: string | null }>(
         `SELECT m.id, m.name, m.phone, m.email, m.card_code, m.discount_bp, to_char(m.created_at AT TIME ZONE $3, 'DD Mon YYYY') AS joined,
                 count(s.id) AS visits, sum(s.total_cents) AS spent
@@ -443,7 +443,8 @@ export const backOfficeRoutes =
           (m) => `<tr><td>${esc(m.name)}<div class="mute small" style="margin:0">${esc([m.phone, m.email].filter(Boolean).join(' · '))}</div></td>
           <td>${esc(m.card_code ?? '')}</td>
           <td><form class="inline" method="post" action="/owner/members/${encodeURIComponent(m.id)}/discount"><input name="discount" inputmode="decimal" size="4" style="width:5em" value="${m.discount_bp ? esc(pctNum(m.discount_bp)) : ''}" placeholder="0" aria-label="Discount % for ${esc(m.name)}">% <button class="ghost" type="submit">Set</button></form></td>
-          <td>${esc(m.joined)}</td><td class="n">${esc(m.visits)}</td><td class="n">${money(m.spent)}</td></tr>`,
+          <td>${esc(m.joined)}</td><td class="n">${esc(m.visits)}</td><td class="n">${money(m.spent)}</td>
+          <td><form class="inline" method="post" action="/owner/members/${encodeURIComponent(m.id)}/remove"><button class="ghost" type="submit" aria-label="Remove ${esc(m.name)}">Remove</button></form></td></tr>`,
         )
         .join('');
       const v = (k: string) => esc(form[k] ?? '');
@@ -452,9 +453,11 @@ export const backOfficeRoutes =
         'members',
         'Members',
         `${notice(saved)}${notice(error, true)}
+        ${removed ? `<form class="card" method="post" action="/owner/members/${encodeURIComponent(removed.id)}/restore">
+          <p>Removed ${esc(removed.name)}. Their past sales stay in your reports. <button class="ghost" type="submit">Undo</button></p></form>` : ''}
         <div class="tiles"><div class="tile"><b>${esc(count)}</b><span>Members</span></div></div>
         <section class="card"><h2>${q ? `Members matching "${esc(q)}"` : 'Members'}</h2>
-          ${rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Card</th><th>Discount</th><th>Joined</th><th class="n">Visits (90 days)</th><th class="n">Spent (90 days)</th></tr>${list}</table></div>` : '<p class="mute">No members yet. Sign customers up at the till, or add them here.</p>'}
+          ${rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Card</th><th>Discount</th><th>Joined</th><th class="n">Visits (90 days)</th><th class="n">Spent (90 days)</th><th></th></tr>${list}</table></div>` : '<p class="mute">No members yet. Sign customers up at the till, or add them here.</p>'}
         </section>
         <form class="card" method="post" action="/owner/members"><h2>Add member</h2>${fidField()}
           <div class="fields">
@@ -511,6 +514,22 @@ export const backOfficeRoutes =
       if (err) return membersPage(o, '', undefined, err, f);
       return reply.redirect(`/owner/members?saved=${encodeURIComponent(`Added ${name}`)}`, 303);
     });
+
+    // Remove = hide from tills and lists (archive); sales history keeps the member.
+    for (const [action, active] of [['remove', false], ['restore', true]] as const) {
+      app.post(`/owner/members/:id/${action}`, async (req, reply) => {
+        const o = await guard(pool, req, reply, true);
+        if (!o) return;
+        const { id } = req.params as { id: string };
+        const r = await pool.query<{ name: string }>(
+          `UPDATE members SET active = $3, updated_at = clock_timestamp() WHERE id = $1 AND store_id = $2 RETURNING name`,
+          [id, o.storeId, active],
+        );
+        if (!r.rows[0]) return membersPage(o, '', undefined, 'That member was not found.');
+        if (active) return reply.redirect(`/owner/members?saved=${encodeURIComponent(`${r.rows[0].name} is back.`)}`, 303);
+        return membersPage(o, '', undefined, undefined, {}, { id, name: r.rows[0].name });
+      });
+    }
 
     app.post('/owner/members/:id/discount', async (req, reply) => {
       const o = await guard(pool, req, reply, true);

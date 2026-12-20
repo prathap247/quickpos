@@ -74,6 +74,39 @@ class _MemberDialogState extends State<MemberDialog> {
     if (mounted && seq == _seq) setState(() => _results = r);
   }
 
+  /// Removes a member from the tills (kept in sales history). Asks first.
+  Future<void> _remove(Member m) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Remove ${m.name}?'),
+        content: const Text('They stop getting member prices. Their past bills are kept.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(key: const Key('member-remove-ok'), onPressed: () => Navigator.pop(c, true), child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.repo.save(Member(
+        id: m.id,
+        name: m.name,
+        phone: m.phone,
+        email: m.email,
+        cardCode: m.cardCode,
+        discountBp: m.discountBp,
+        active: false,
+      ));
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not remove: $e');
+      return;
+    }
+    // The bill loses the member if it was the one removed.
+    if (widget.current?.id == m.id && mounted) return Navigator.pop(context, RemoveMember());
+    await _search(_query.text);
+  }
+
   /// Enter (or a card scanner): an exact card or phone, else the only match.
   Future<void> _submit(String q) async {
     final m = await widget.repo.byCode(q);
@@ -279,12 +312,19 @@ class _MemberDialogState extends State<MemberDialog> {
                 leading: _avatar(m),
                 title: Text(m.name, style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
                 subtitle: Text([m.phone, m.cardCode].whereType<String>().join(' · ')),
-                trailing: m.discountBp > 0
-                    ? Chip(
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (m.discountBp > 0)
+                    Chip(
                         key: Key('member-discount-${m.id}'),
                         label: Text('${m.discountText} off'),
-                        visualDensity: VisualDensity.compact)
-                    : const Icon(Icons.chevron_right),
+                        visualDensity: VisualDensity.compact),
+                  IconButton(
+                    key: Key('member-remove-${m.id}'),
+                    tooltip: 'Remove member',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () => _remove(m),
+                  ),
+                ]),
                 selected: current?.id == m.id,
                 onTap: () => Navigator.pop(context, PickMember(m)),
               );

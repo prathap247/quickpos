@@ -33,7 +33,7 @@ class PaymentScreen extends StatefulWidget {
     this.quick,
     this.printed = true,
     this.onPrint,
-    this.autoNext = const Duration(seconds: 4),
+    this.autoNext = const Duration(seconds: 10),
     this.cashOutMaxCents = 0,
     this.giftCardBalance,
     this.onProgress,

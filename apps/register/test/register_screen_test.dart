@@ -218,7 +218,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(sales.sales.single.payments.single.amountCents, 495);
       expect(find.byKey(const Key('print-receipt')), findsOneWidget, reason: 'paper only on request');
-      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(seconds: 11));
       await tester.pumpAndSettle();
       expect(basket.isEmpty, isTrue);
       expect(find.byKey(const Key('search-field')), findsOneWidget);
