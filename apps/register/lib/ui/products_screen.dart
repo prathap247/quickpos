@@ -33,10 +33,12 @@ class _ProductsScreenState extends State<ProductsScreen> {
   void initState() {
     super.initState();
     _refresh();
+    widget.services.sync?.serverChanged.addListener(_refresh);
   }
 
   @override
   void dispose() {
+    widget.services.sync?.serverChanged.removeListener(_refresh);
     _query.dispose();
     super.dispose();
   }

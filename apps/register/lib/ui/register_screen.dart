@@ -89,6 +89,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _loadAutoLock();
     _scanSub = widget.services.hardware.scanner.scans.listen(_handleCode);
     widget.services.offers.changed.addListener(_loadOffers);
+    widget.services.sync?.serverChanged.addListener(_serverChanged);
     _loadOffers();
     _countParked();
     _loadCategories();
@@ -379,6 +380,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _idle?.cancel();
     HardwareKeyboard.instance.removeHandler(_onKey);
     widget.services.offers.changed.removeListener(_loadOffers);
+    widget.services.sync?.serverChanged.removeListener(_serverChanged);
     _scanSub?.cancel();
     _debounce?.cancel();
     _query.dispose();
@@ -409,6 +411,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _soldOut = out;
       });
     }
+  }
+
+  /// Something changed on the owner site (a price, a new product, a stock
+  /// count): reload the product tiles, categories and Sold out tags.
+  void _serverChanged() {
+    _loadCategories();
+    _search(_query.text);
   }
 
   /// The category chips over the product grid.
