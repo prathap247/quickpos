@@ -4,6 +4,7 @@ import '../core/money.dart';
 import '../domain/offer.dart';
 import '../domain/product.dart';
 import '../services.dart';
+import 'deal_dialog.dart';
 import 'problems.dart';
 import 'theme.dart';
 
@@ -42,6 +43,16 @@ class _OffersScreenState extends State<OffersScreen> {
     if (o != null && await _saveOffer(o)) await _load();
   }
 
+  Future<void> _editDeal([Offer? existing]) async {
+    final offers = await showDialog<List<Offer>>(
+        context: context, builder: (_) => DealDialog(services: s, existing: existing));
+    if (offers == null) return;
+    for (final o in offers) {
+      if (!await _saveOffer(o)) break;
+    }
+    await _load();
+  }
+
   /// Saves [o]; says so on screen if this till could not.
   Future<bool> _saveOffer(Offer o) async {
     try {
@@ -75,17 +86,28 @@ class _OffersScreenState extends State<OffersScreen> {
     final now = s.clock();
     return Scaffold(
       appBar: AppBar(title: const Text('Offers')),
-      floatingActionButton: FloatingActionButton.extended(
-        key: const Key('offer-add'),
-        onPressed: _edit,
-        icon: const Icon(Icons.add),
-        label: const Text('New offer'),
-      ),
+      floatingActionButton: Wrap(spacing: 12, runSpacing: 12, alignment: WrapAlignment.end, children: [
+        FloatingActionButton.extended(
+          heroTag: 'deal-add',
+          key: const Key('deal-add'),
+          onPressed: _editDeal,
+          icon: const Icon(Icons.layers_outlined),
+          label: const Text('Buy N for \$X'),
+        ),
+        FloatingActionButton.extended(
+          heroTag: 'offer-add',
+          key: const Key('offer-add'),
+          onPressed: _edit,
+          icon: const Icon(Icons.add),
+          label: const Text('New offer'),
+        ),
+      ]),
       body: _rows.isEmpty
           ? const Center(
               child: Padding(
               padding: EdgeInsets.all(24),
-              child: Text('No offers running. Add a member offer, or a daily offer for stock near its use-by date.',
+              child: Text('No offers running. Add a member offer, a daily offer for stock near its use-by date, '
+                  'or a multi-buy like 2 for \$30 or any 4 Haldiram 200g for \$9.',
                   textAlign: TextAlign.center),
             ))
           : ListView.separated(
@@ -99,7 +121,9 @@ class _OffersScreenState extends State<OffersScreen> {
                   key: Key('offer-${o.id}'),
                   leading: Icon(o.membersOnly ? Icons.card_membership : Icons.local_offer_outlined),
                   title: Text(o.isMultiBuy
-                      ? 'Any ${o.buyQuantity} of ${o.dealProducts.length} product${o.dealProducts.length == 1 ? '' : 's'}'
+                      ? o.dealProducts.length == 1
+                          ? 'Buy ${o.buyQuantity} ${p?.name ?? ''}'
+                          : 'Any ${o.buyQuantity} of ${o.dealProducts.length} products'
                       : p?.name ?? 'Product no longer sold'),
                   subtitle: Text([
                     o.displayLabel,
@@ -121,8 +145,7 @@ class _OffersScreenState extends State<OffersScreen> {
                         onPressed: () => _end(o),
                         icon: const Icon(Icons.stop_circle_outlined)),
                   ]),
-                  // Multi-buy deals are made on the owner page.
-                  onTap: o.isMultiBuy ? null : () => _edit(o, p),
+                  onTap: o.isMultiBuy ? () => _editDeal(o) : () => _edit(o, p),
                 );
               },
             ),

@@ -908,3 +908,95 @@ class _BillNoteDialogState extends State<_BillNoteDialog> {
         ],
       );
 }
+
+/// Asks what to round the bill down to, for a bulk buy: a quick button
+/// for the nearest $1, $5 or $10 below, or a typed total. [totalCents] is
+/// the bill before any round off. Returns the cents to take off (0 removes
+/// the round off), or null when cancelled.
+Future<int?> askRoundOff(BuildContext context, {required int totalCents, int currentCents = 0}) =>
+    showDialog<int>(
+        context: context, builder: (_) => _RoundOffDialog(totalCents: totalCents, currentCents: currentCents));
+
+class _RoundOffDialog extends StatefulWidget {
+  const _RoundOffDialog({required this.totalCents, required this.currentCents});
+  final int totalCents;
+  final int currentCents;
+
+  @override
+  State<_RoundOffDialog> createState() => _RoundOffDialogState();
+}
+
+class _RoundOffDialogState extends State<_RoundOffDialog> {
+  late final _c = TextEditingController(
+      text: widget.currentCents > 0 ? ((widget.totalCents - widget.currentCents) / 100).toStringAsFixed(2) : '');
+  String? _error;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  void _ok() {
+    final cents = parseDollars(_c.text.trim());
+    if (cents == null || cents < 0 || cents >= widget.totalCents) {
+      setState(() => _error = 'Type a total below ${formatCents(widget.totalCents)}');
+      return;
+    }
+    Navigator.pop(context, widget.totalCents - cents);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final total = widget.totalCents;
+    final steps = <int>{
+      for (final step in [100, 500, 1000, 5000])
+        if (total > step && total % step != 0) total - total % step,
+    }.toList()
+      ..sort((a, b) => b.compareTo(a));
+    final t = Theme.of(context).textTheme;
+    return AlertDialog(
+      title: const Text('Round off the bill'),
+      content: SizedBox(
+        width: 400,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('Bill ${formatCents(total)}', style: t.titleMedium),
+          const SizedBox(height: 12),
+          if (steps.isNotEmpty)
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final to in steps.take(3))
+                ActionChip(
+                  key: Key('round-to-$to'),
+                  label: Text('${formatCents(to)}  (−${formatCents(total - to)})'),
+                  onPressed: () => Navigator.pop(context, total - to),
+                ),
+            ]),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('round-off-total'),
+            controller: _c,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: 'New total',
+              prefixText: '\$ ',
+              errorText: _error,
+              helperText: 'Taken off the items like a discount, so GST stays right.',
+            ),
+            onSubmitted: (_) => _ok(),
+          ),
+        ]),
+      ),
+      actions: [
+        if (widget.currentCents > 0)
+          TextButton(
+            key: const Key('round-off-remove'),
+            onPressed: () => Navigator.pop(context, 0),
+            child: const Text('Remove round off'),
+          ),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(key: const Key('round-off-ok'), onPressed: _ok, child: const Text('Round off')),
+      ],
+    );
+  }
+}

@@ -115,7 +115,8 @@ class _CardPaymentDialogState extends State<CardPaymentDialog> {
           _State.waiting => widget.refund ? 'Card refund $amount' : 'Card $amount',
           _State.refused => 'Not approved',
           _State.lost => 'No answer from the card machine',
-          _State.standalone => widget.refund ? 'Card refund $amount' : 'Card $amount',
+          // The amount is shown large below, so the title doesn't repeat it.
+          _State.standalone => widget.refund ? 'Card refund' : 'Card payment',
         }),
         content: SizedBox(
           width: 380,

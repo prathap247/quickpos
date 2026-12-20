@@ -259,6 +259,23 @@ class Basket extends ChangeNotifier {
     _changed();
   }
 
+  /// Dollars knocked off to round the total, e.g. for a bulk buy. Taken
+  /// after the bill discount and spread over the lines the same way.
+  int get roundOffCents => _roundOffCents;
+  int _roundOffCents = 0;
+
+  /// The part of [roundOffCents] that fits on this bill.
+  int get appliedRoundOffCents => _appliedRoundOffCents;
+  int _appliedRoundOffCents = 0;
+
+  /// The bill discount alone, without the round off.
+  int get discountOnlyCents => billDiscountCents - _appliedRoundOffCents;
+
+  void setRoundOff(int cents) {
+    _roundOffCents = cents < 0 ? 0 : cents;
+    _changed();
+  }
+
   void setNote(String? text) {
     final t = text?.trim();
     note = t == null || t.isEmpty ? null : t;
@@ -325,13 +342,16 @@ class Basket extends ChangeNotifier {
     for (final l in _lines) {
       l.billDiscountCents = 0;
     }
+    _appliedRoundOffCents = 0;
     final d = _billDiscount;
-    if (d == null) return;
+    if (d == null && _roundOffCents == 0) return;
     final eligible = [for (final l in _lines) if (!l.locked && l.totalCents > 0) l];
     final base = eligible.fold(0, (s, l) => s + l.totalCents);
     if (base <= 0) return;
-    var want = d.percentBp != null ? roundDiv(base * d.percentBp!, 10000) : d.amountCents!;
-    if (want > base) want = base;
+    var disc = d == null ? 0 : d.percentBp != null ? roundDiv(base * d.percentBp!, 10000) : d.amountCents!;
+    if (disc > base) disc = base;
+    _appliedRoundOffCents = _roundOffCents > base - disc ? base - disc : _roundOffCents;
+    final want = disc + _appliedRoundOffCents;
     if (want <= 0) return;
     var left = want;
     for (var i = 0; i < eligible.length; i++) {
@@ -344,20 +364,26 @@ class Basket extends ChangeNotifier {
 
   /// Multi-buy deals. Units of the deal's products (not weighed, not
   /// priced by hand) are grouped into sets, dearest first, and each set
-  /// sells for the deal price, raised to cover the set's cost. A line
-  /// takes part in one deal at most.
+  /// sells for the deal price, raised to cover the set's cost. Bigger deals
+  /// go first, so with "2 for \$5" and "4 for \$9" six packets sell as one
+  /// set of four and one of two. A unit takes part in one deal at most.
   void _applyDeals() {
     for (final l in _lines) {
       l.dealDiscountCents = 0;
       l.dealNote = null;
     }
-    final used = <String>{};
-    for (final d in pricer.dealsAt(_clock(), member: _member != null)) {
+    final used = <String, int>{};
+    final deals = pricer.dealsAt(_clock(), member: _member != null)
+      ..sort((a, b) {
+        final c = b.buyQuantity.compareTo(a.buyQuantity);
+        return c != 0 ? c : a.id.compareTo(b.id);
+      });
+    for (final d in deals) {
       final products = d.dealProducts;
       final units = [
         for (final l in _lines)
-          if (!used.contains(l.lineId) && !l.isWeighed && !l.priceOverridden && products.contains(l.productId))
-            for (var i = 0; i < l.quantity; i++) l
+          if (!l.isWeighed && !l.priceOverridden && products.contains(l.productId))
+            for (var i = used[l.lineId] ?? 0; i < l.quantity; i++) l
       ];
       final n = d.buyQuantity;
       if (units.length < n) continue;
@@ -367,7 +393,6 @@ class Basket extends ChangeNotifier {
           return c != 0 ? c : a.compareTo(b);
         });
       final sorted = [for (final i in order) units[i]];
-      final touched = <BasketLine>{};
       for (var s = 0; s + n <= sorted.length; s += n) {
         final set = sorted.sublist(s, s + n);
         final sum = set.fold(0, (a, l) => a + l.unitPriceCents);
@@ -380,19 +405,16 @@ class Basket extends ChangeNotifier {
           final share = i == set.length - 1 ? left : discount * set[i].unitPriceCents ~/ sum;
           set[i].dealDiscountCents += share;
           left -= share;
-          touched.add(set[i]);
+          set[i].dealNote ??= d.label;
+          used[set[i].lineId] = (used[set[i].lineId] ?? 0) + 1;
         }
-      }
-      for (final l in touched) {
-        l.dealNote = d.label;
-        used.add(l.lineId);
       }
     }
   }
 
   /// Puts a parked sale back.
   void restore(List<BasketLine> lines,
-      {Member? member, bool ageVerified = false, String? note, BillDiscount? discount}) {
+      {Member? member, bool ageVerified = false, String? note, BillDiscount? discount, int roundOffCents = 0}) {
     _lines
       ..clear()
       ..addAll(lines);
@@ -400,6 +422,7 @@ class Basket extends ChangeNotifier {
     this.ageVerified = ageVerified;
     this.note = note;
     _billDiscount = discount;
+    _roundOffCents = roundOffCents;
     _startedAt = lines.isEmpty ? null : _clock();
     _changed();
   }
@@ -510,6 +533,7 @@ class Basket extends ChangeNotifier {
     ageCheck = null;
     note = null;
     _billDiscount = null;
+    _roundOffCents = 0;
     _changed();
   }
 
