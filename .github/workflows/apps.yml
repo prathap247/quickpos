@@ -52,10 +52,11 @@ jobs:
         working-directory: apps/register
     steps:
       - uses: actions/checkout@v4
+      # 21: Android lint crashes on webview_flutter's Kotlin under 17 (List.removeLast).
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       # Keeps Gradle's downloads between runs, so a build rarely needs Maven
       # Central (which answers "429 Too Many Requests" when busy).
       - uses: gradle/actions/setup-gradle@v4
