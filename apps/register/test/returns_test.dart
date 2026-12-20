@@ -186,10 +186,10 @@ void main() {
 
       // A cashier's PIN does not approve.
       await tester.enterText(find.byKey(const Key('manager-pin')), '1111');
-      await tap(tester, 'manager-approve');
+      await tester.pumpAndSettle(); // the fourth digit checks the PIN
       expect(find.text('Sam is not a manager'), findsOneWidget);
       await tester.enterText(find.byKey(const Key('manager-pin')), '2222');
-      await tap(tester, 'manager-approve');
+      await tester.pumpAndSettle(); // the fourth digit checks the PIN
       expect(find.text(r'Give the customer $3.50 cash.'), findsOneWidget);
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
