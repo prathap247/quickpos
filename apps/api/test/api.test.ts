@@ -1209,12 +1209,12 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
 
     r = await get('/owner/expiry');
     assert.equal(r.statusCode, 200);
-    const rowOf = (body: string, name: string) => body.split('<tr>').filter((x) => x.includes(name));
+    const rowOf = (body: string, name: string) => body.split('<li').filter((x) => x.includes(name));
     const yogRows = rowOf(r.body, 'Greek Yoghurt');
     assert.equal(yogRows.length, 2);
     assert.match(yogRows[0]!, /tomorrow/);
-    assert.match(yogRows[0]!, />5<div class="mute small" style="margin:0">of 10/, 'older batch: 5 of 10 left');
-    assert.match(yogRows[1]!, />10<div class="mute small" style="margin:0">of 10/);
+    assert.match(yogRows[0]!, /<b>5<\/b><div class="mute small">left of 10/, 'older batch: 5 of 10 left');
+    assert.match(yogRows[1]!, /<b>10<\/b><div class="mute small">left of 10/);
     assert.match(rowOf(r.body, 'Farm Milk')[0]!, /1 day past/);
     assert.match(yogRows[0]!, /value="4\.20"/, 'suggested markdown about 30% off');
 
