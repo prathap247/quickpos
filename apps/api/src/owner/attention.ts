@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { stockLevels } from '../alerts/stock-levels.js';
 import { costChanges } from './shop.js';
 import { esc, money } from './html.js';
+import { batches, expiryWarnDays } from './expiry.js';
 
 /** One thing the owner should look at, with where to fix it. */
 export interface AttentionItem {
@@ -18,10 +19,11 @@ const SILENT_HOURS = 24;
  * Everything that needs the owner, in one list, so they do not have to
  * open every page to find out: cash or card that did not balance at end of
  * day, stock that is out or low, cost rises waiting for a new price, offers
- * ending today, money owed on pay later and tills gone quiet.
+ * ending today, money owed on pay later, tills gone quiet, batches near
+ * or past their best-before date and supplier orders drafted on order day.
  */
 export async function attentionItems(pool: pg.Pool, storeId: string, tz: string): Promise<AttentionItem[]> {
-  const [levels, costs, settle, offers, owed, quiet] = await Promise.all([
+  const [levels, costs, settle, offers, owed, quiet, dated, warnDays, drafts] = await Promise.all([
     stockLevels(pool, storeId),
     costChanges(pool, storeId, 30, tz),
     pool.query<{ day: string; till: string | null; cash: string; card: string | null }>(
@@ -55,6 +57,14 @@ export async function attentionItems(pool: pg.Pool, storeId: string, tz: string)
           AND last_seen_at < now() - make_interval(hours => $2) ORDER BY name`,
       [storeId, SILENT_HOURS],
     ),
+    batches(pool, storeId, tz),
+    expiryWarnDays(pool, storeId),
+    pool.query<{ id: string; supplier: string; lines: string }>(
+      `SELECT o.id, s.name AS supplier, (SELECT count(*) FROM purchase_order_lines l WHERE l.order_id = o.id) AS lines
+         FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id
+        WHERE o.store_id = $1 AND o.status = 'draft' AND o.auto ORDER BY s.name`,
+      [storeId],
+    ),
   ]);
 
   const items: AttentionItem[] = [];
@@ -69,6 +79,13 @@ export async function attentionItems(pool: pg.Pool, storeId: string, tz: string)
     if (s.card != null && Number(s.card) !== 0) {
       items.push({ text: `${till}: card machine ${money(Math.abs(Number(s.card)))} ${Number(s.card) < 0 ? 'under' : 'over'} QuickPOS at end of day`, href: `/owner?date=${s.day}`, tone: 'bad' });
     }
+  }
+  const past = dated.filter((b) => b.daysLeft < 0).length;
+  const soon = dated.filter((b) => b.daysLeft >= 0 && b.daysLeft <= warnDays && b.offerCents == null).length;
+  if (past) items.push({ text: `${plural(past, 'batch', 'batches')} past best-before still on the shelf`, href: '/owner/expiry', tone: 'bad' });
+  if (soon) items.push({ text: `${plural(soon, 'batch', 'batches')} expiring within ${plural(warnDays, 'day')}: mark down or clear`, href: '/owner/expiry', tone: 'warn' });
+  for (const d of drafts.rows) {
+    items.push({ text: `Order for ${d.supplier} is ready to check and send (${plural(Number(d.lines), 'product')})`, href: `/owner/orders/${encodeURIComponent(d.id)}`, tone: 'warn' });
   }
   const out = levels.filter((l) => l.state === 'out').length;
   const low = levels.filter((l) => l.state === 'low').length;

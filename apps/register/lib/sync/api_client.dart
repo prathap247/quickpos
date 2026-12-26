@@ -206,9 +206,14 @@ class ApiClient {
   }
 
   /// Books a delivery in: units received per order line.
-  Future<void> receiveOrder(String orderId, Map<String, int> received, {String? staffName}) async {
+  /// [expires]: best-before dates (YYYY-MM-DD) by line id, where entered.
+  Future<void> receiveOrder(String orderId, Map<String, int> received,
+      {String? staffName, Map<String, String> expires = const {}}) async {
     await _send('POST', '/v1/orders/${Uri.encodeComponent(orderId)}/receive', body: {
-      'lines': [for (final e in received.entries) {'lineId': e.key, 'quantity': e.value}],
+      'lines': [
+        for (final e in received.entries)
+          {'lineId': e.key, 'quantity': e.value, if (expires[e.key] != null) 'expiresOn': expires[e.key]}
+      ],
       'staffName': staffName,
     });
   }

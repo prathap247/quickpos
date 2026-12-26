@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../domain/best_before.dart';
 import '../services.dart';
 import '../sync/api_client.dart';
 import 'camera_scan.dart';
@@ -93,6 +94,9 @@ class _ReceiveOneOrderScreenState extends State<ReceiveOneOrderScreen> {
   final _scan = TextEditingController();
   final _scanFocus = FocusNode();
   late final Map<String, int> _got = {for (final l in widget.order.lines) l.lineId: 0};
+
+  /// Best-before dates by line id, when entered.
+  final Map<String, DateTime> _expires = {};
   String? _message;
   bool _saving = false;
 
@@ -135,26 +139,72 @@ class _ReceiveOneOrderScreenState extends State<ReceiveOneOrderScreen> {
 
   Future<void> _setQty(OpenOrderLine l) async {
     final c = TextEditingController(text: '${_got[l.lineId]}');
-    final v = await showDialog<int>(
+    final had = _expires[l.lineId];
+    final e = TextEditingController(text: had == null ? '' : '${had.day}/${had.month}/${had.year}');
+    String? error;
+    final v = await showDialog<(int, DateTime?)>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l.name),
-        content: TextField(
-          key: const Key('receive-qty'),
-          controller: c,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          decoration: InputDecoration(labelText: 'Units arrived (ordered ${l.quantity})'),
-          onSubmitted: (t) => Navigator.of(ctx).pop(int.tryParse(t.trim())),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
-          FilledButton(key: const Key('receive-qty-ok'), onPressed: () => Navigator.of(ctx).pop(int.tryParse(c.text.trim())), child: const Text('OK')),
-        ],
-      ),
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setInner) {
+        void ok() {
+          final n = int.tryParse(c.text.trim());
+          if (n == null || n < 0 || n > 100000) return setInner(() => error = 'Enter how many arrived');
+          DateTime? d;
+          if (e.text.trim().isNotEmpty) {
+            d = parseBestBefore(e.text, DateTime.now());
+            if (d == null) return setInner(() => error = 'Enter the best-before date day first, like 12/1');
+          }
+          Navigator.of(ctx).pop((n, d));
+        }
+
+        final shown = e.text.trim().isEmpty ? null : parseBestBefore(e.text, DateTime.now());
+        return AlertDialog(
+          title: Text(l.name),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+              key: const Key('receive-qty'),
+              controller: c,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(labelText: 'Units arrived (ordered ${l.quantity})'),
+              onSubmitted: (_) => ok(),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('receive-expires'),
+              controller: e,
+              keyboardType: TextInputType.datetime,
+              decoration: InputDecoration(
+                labelText: 'Best before (optional)',
+                hintText: 'Day first, like 12/1',
+                helperText: shown == null ? null : bestBeforeText(shown),
+              ),
+              onChanged: (_) => setInner(() => error = null),
+              onSubmitted: (_) => ok(),
+            ),
+            if (error != null) ...[
+              const SizedBox(height: 8),
+              Text(error!, key: const Key('receive-error'), style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+            ],
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            FilledButton(key: const Key('receive-qty-ok'), onPressed: ok, child: const Text('OK')),
+          ],
+        );
+      }),
     );
     c.dispose();
-    if (v != null && v >= 0 && v <= 100000) setState(() => _got[l.lineId] = v);
+    e.dispose();
+    if (v != null) {
+      setState(() {
+        _got[l.lineId] = v.$1;
+        if (v.$2 == null) {
+          _expires.remove(l.lineId);
+        } else {
+          _expires[l.lineId] = v.$2!;
+        }
+      });
+    }
     _scanFocus.requestFocus();
   }
 
@@ -177,7 +227,8 @@ class _ReceiveOneOrderScreenState extends State<ReceiveOneOrderScreen> {
     if (ok != true || !mounted) return;
     setState(() => _saving = true);
     try {
-      await widget.services.sync!.receiveOrder(widget.order.id, _got, staffName: widget.staffName);
+      await widget.services.sync!.receiveOrder(widget.order.id, _got,
+          staffName: widget.staffName, expires: {for (final e in _expires.entries) e.key: bestBeforeIso(e.value)});
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Order ${widget.order.number} received.')));
       Navigator.of(context).pop(true);
@@ -242,7 +293,8 @@ class _ReceiveOneOrderScreenState extends State<ReceiveOneOrderScreen> {
               ListTile(
                 key: Key('receive-line-${l.lineId}'),
                 title: Text(l.name),
-                subtitle: Text('Ordered ${l.quantity}'),
+                subtitle: Text('Ordered ${l.quantity}'
+                    '${_expires[l.lineId] == null ? ' · tap to set best before' : ' · best before ${bestBeforeText(_expires[l.lineId]!)}'}'),
                 trailing: Text('${_got[l.lineId]} / ${l.quantity}',
                     style: TextStyle(
                       fontSize: 18,

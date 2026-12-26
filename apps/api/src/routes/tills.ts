@@ -26,7 +26,12 @@ export type TillSettings = z.infer<typeof TillSettings>;
 
 const ReceiveInput = z.object({
   /** Units received per order line id; a line left out was not delivered. */
-  lines: z.array(z.object({ lineId: z.coerce.string().max(30), quantity: z.number().int().min(0).max(100_000) })).max(500),
+  lines: z.array(z.object({
+    lineId: z.coerce.string().max(30),
+    quantity: z.number().int().min(0).max(100_000),
+    /** Best-before date on the delivered stock (YYYY-MM-DD). */
+    expiresOn: z.iso.date().nullish(),
+  })).max(500),
   staffName: z.string().trim().max(100).nullish(),
 });
 
@@ -72,9 +77,13 @@ export const tillRoutes =
       const { id } = req.params as { id: string };
       const body = ReceiveInput.safeParse(req.body);
       if (!body.success) return reply.code(400).send({ error: z.prettifyError(body.error) });
-      const got = new Map(body.data.lines.map((l) => [l.lineId, l.quantity]));
+      const got = new Map(body.data.lines.map((l) => [l.lineId, l]));
       const done = await inTransaction(pool, (client) =>
-        receiveOrder(client, store, id, (l) => ({ qty: got.get(String(l.id)) ?? 0, cost: l.unit_cost_cents }),
+        receiveOrder(client, store, id, (l) => ({
+          qty: got.get(String(l.id))?.quantity ?? 0,
+          cost: l.unit_cost_cents,
+          expiresOn: got.get(String(l.id))?.expiresOn ?? null,
+        }),
           body.data.staffName || 'Till'),
       );
       if (!done) return reply.code(409).send({ error: 'This order was already received or cancelled.' });

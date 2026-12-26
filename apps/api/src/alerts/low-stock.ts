@@ -1,3 +1,4 @@
+import { draftDueOrders } from './auto-orders.js';
 import type pg from 'pg';
 import { esc, money } from '../owner/html.js';
 import type { Email, Mailer } from './email.js';
@@ -184,10 +185,14 @@ export async function runDueAlerts(pool: pg.Pool, mailer: Mailer, publicUrl?: st
   return sent;
 }
 
-/** Checks every few minutes. Returns a stop function. */
+/**
+ * Checks every few minutes: drafts supplier orders that are due (always),
+ * then sends due morning emails (when email is set up), so the email lists
+ * the new drafts. Returns a stop function.
+ */
 export function startAlertScheduler(
   pool: pg.Pool,
-  mailer: Mailer,
+  mailer: Mailer | undefined,
   log: { error: (o: object, msg: string) => void; info: (o: object, msg: string) => void },
   publicUrl?: string,
   everyMs = 5 * 60_000,
@@ -197,8 +202,16 @@ export function startAlertScheduler(
     if (running) return;
     running = true;
     try {
-      const sent = await runDueAlerts(pool, mailer, publicUrl);
-      if (sent.length) log.info({ stores: sent }, 'low stock emails sent');
+      const drafted = await draftDueOrders(pool);
+      if (drafted.length) log.info({ orders: drafted }, 'supplier orders drafted');
+    } catch (e) {
+      log.error({ err: e }, 'supplier order drafting failed');
+    }
+    try {
+      if (mailer) {
+        const sent = await runDueAlerts(pool, mailer, publicUrl);
+        if (sent.length) log.info({ stores: sent }, 'low stock emails sent');
+      }
     } catch (e) {
       log.error({ err: e }, 'low stock email run failed');
     } finally {

@@ -70,3 +70,42 @@ test('morning summary: yesterday against last week, then what needs the owner, w
   assert.match(m.html, /href="https:\/\/pos\.example\/owner\/products\/costs"/);
   assert.match(morningSummary('S', { ...y, prevSales: 0 }, []).text, /All clear/);
 });
+
+test('batches: stock on hand goes to the newest dates first, so sales take the oldest', async () => {
+  const { allocateOldestFirst, markdownCents } = await import('../src/owner/expiry.ts');
+  const mon = { id: 'mon', received: 10, expiresOn: '2027-01-11', receivedAt: '2027-01-04T08:00' };
+  const wed = { id: 'wed', received: 10, expiresOn: '2027-01-13', receivedAt: '2027-01-06T08:00' };
+  const left = (onHand: number) => Object.fromEntries(allocateOldestFirst(onHand, [mon, wed]).map((b) => [b.id, b.left]));
+  assert.deepEqual(left(20), { mon: 10, wed: 10 });
+  assert.deepEqual(left(8), { mon: 0, wed: 8 }, '12 sold: Monday is gone, Wednesday has 8');
+  assert.deepEqual(left(15), { mon: 5, wed: 10 });
+  assert.deepEqual(left(25), { mon: 10, wed: 10 }, 'older stock without a date is not counted in a batch');
+  assert.deepEqual(left(-3), { mon: 0, wed: 0 });
+  assert.equal(markdownCents({ priceCents: 600, costCents: 300, gstFree: false }), 420);
+  assert.equal(markdownCents({ priceCents: 600, costCents: 500, gstFree: false }), 550, 'floored at cost incl GST');
+  assert.equal(markdownCents({ priceCents: 330, costCents: 300, gstFree: false }), null, 'no room above cost');
+});
+
+test('auto orders: next order day and how many to order', async () => {
+  const { autoOrderQty, daysToNextOrder, orderDaysText } = await import('../src/alerts/auto-orders.ts');
+  assert.equal(daysToNextOrder(1, [1]), 7, 'weekly on Monday');
+  assert.equal(daysToNextOrder(1, [1, 4]), 3, 'Monday to Thursday');
+  assert.equal(daysToNextOrder(4, [1, 4]), 4, 'Thursday to Monday');
+  assert.equal(orderDaysText([4, 1]), 'Mon, Thu');
+  const level = (o: Partial<import('../src/alerts/stock-levels.ts').StockLevel>) => ({
+    id: 'p', name: 'P', category: null, supplier: null, supplierId: null, costCents: 100, priceCents: 200, onHand: 20, alertAt: 5,
+    ownAlert: false, kg: false, active: true, sold: 28, lastSold: null, state: 'ok' as const, daysLeft: 20, suggest: 0, valueCents: 0, ...o,
+  });
+  // 1 a day; lasts 20 days, next delivery in 9: nothing.
+  assert.equal(autoOrderQty(level({}), 9, 0), 0);
+  // Lasts 8 days, next delivery in 9: order for 12 days plus the alert level.
+  assert.equal(autoOrderQty(level({ onHand: 8 }), 9, 0), 12 + 5 - 8);
+  // Already on order counts: 4 on hand and 3 coming still runs out; 8 and 6 coming does not.
+  assert.equal(autoOrderQty(level({ onHand: 4 }), 9, 3), 12 + 5 - 7);
+  assert.equal(autoOrderQty(level({ onHand: 8 }), 9, 6), 0);
+  // Low with no sales still orders back to twice the alert level.
+  assert.equal(autoOrderQty(level({ onHand: 2, sold: 0, state: 'low' }), 9, 0), 8);
+  // Weighed and archived products are left to the owner.
+  assert.equal(autoOrderQty(level({ onHand: 0, state: 'out', kg: true }), 9, 0), 0);
+  assert.equal(autoOrderQty(level({ onHand: 0, state: 'out', active: false }), 9, 0), 0);
+});

@@ -10,6 +10,7 @@ import { changeEmail, createStore, revokeDevice, setPassword } from '../src/auth
 import { hashKey, newDeviceKey } from '../src/auth/crypto.ts';
 import { MemoryMailer } from '../src/alerts/email.ts';
 import { runDueAlerts } from '../src/alerts/low-stock.ts';
+import { draftDueOrders } from '../src/alerts/auto-orders.ts';
 import { answerQuestion, runAskTool, type AskModel } from '../src/owner/ask.ts';
 import type { BetaMessage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 
@@ -1173,5 +1174,151 @@ describe('API against PostgreSQL', { skip: !url && 'TEST_DATABASE_URL not set' }
     assert.match(r.body, /Ravi Tab/);
     assert.match(r.body, /\$2\.20/);
     assert.match(r.body, /Change for the till/);
+  });
+
+  test('best-before batches: oldest first, mark down, thrown out; auto-drafted supplier orders', async () => {
+    const enc = (o: Record<string, string>) => new URLSearchParams(o).toString();
+    const ct = { 'content-type': 'application/x-www-form-urlencoded' };
+    let r = await app.inject({ method: 'POST', url: '/owner/login', headers: ct, payload: enc({ email: 'owner@test.example', password: 'correct horse 1' }) });
+    const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+    const post = (url: string, o: Record<string, string>) => app.inject({ method: 'POST', url, headers: { ...ct, cookie }, payload: enc(o) });
+    const get = (url: string) => app.inject({ url, headers: { cookie } });
+    const day = async (n: number) =>
+      (await pool.query<{ d: string }>(`SELECT to_char((now() AT TIME ZONE 'Australia/Sydney')::date + $1::int, 'YYYY-MM-DD') AS d`, [n])).rows[0]!.d;
+    const yog = { id: 'p-yog', name: 'Greek Yoghurt 1kg', priceCents: 600, costCents: 300, barcodes: ['9300000000111'] };
+    const milk = { id: 'p-milk2', name: 'Farm Milk 2L', priceCents: 450, costCents: 250, barcodes: ['9300000000222'] };
+    const cheese = { id: 'p-cheese', name: 'Tasty Cheese 500g', priceCents: 800, costCents: 400, barcodes: ['9300000000333'] };
+    r = await app.inject({ method: 'PUT', url: '/v1/products', headers: h, payload: { products: [yog, milk, cheese] } });
+    assert.equal(r.statusCode, 200, r.body);
+
+    // Two deliveries of yoghurt with their own dates, then 5 go: the older batch goes first.
+    const at = new Date().toISOString();
+    const moves = [
+      { id: 'bb-1', productId: 'p-yog', quantity: 10, reason: 'receive', expiresOn: await day(1), createdAt: at },
+      { id: 'bb-2', productId: 'p-yog', quantity: 10, reason: 'receive', expiresOn: await day(3), createdAt: at },
+      { id: 'bb-3', productId: 'p-yog', quantity: -5, reason: 'adjust', note: 'Sold', createdAt: at },
+      { id: 'bb-4', productId: 'p-milk2', quantity: 6, reason: 'receive', expiresOn: await day(-1), createdAt: at },
+      // A date on a take-away move is ignored.
+      { id: 'bb-5', productId: 'p-milk2', quantity: -1, reason: 'adjust', expiresOn: await day(9), createdAt: at },
+    ];
+    r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: h, payload: { moves } });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM stock_movements WHERE client_id = 'bb-5' AND expires_on IS NULL`)).rows[0].n, 1);
+    r = await app.inject({ method: 'POST', url: '/v1/sync/stock', headers: h, payload: { moves: [{ ...moves[0], id: 'bb-x', expiresOn: '2027-02-30' }] } });
+    assert.equal(r.statusCode, 400, 'not a real date');
+
+    r = await get('/owner/expiry');
+    assert.equal(r.statusCode, 200);
+    const rowOf = (body: string, name: string) => body.split('<li').filter((x) => x.includes(name));
+    const yogRows = rowOf(r.body, 'Greek Yoghurt');
+    assert.equal(yogRows.length, 2);
+    assert.match(yogRows[0]!, /tomorrow/);
+    assert.match(yogRows[0]!, /<b>5<\/b><div class="mute small">left of 10/, 'older batch: 5 of 10 left');
+    assert.match(yogRows[1]!, /<b>10<\/b><div class="mute small">left of 10/);
+    assert.match(rowOf(r.body, 'Farm Milk')[0]!, /1 day past/);
+    assert.match(yogRows[0]!, /value="4\.20"/, 'suggested markdown about 30% off');
+
+    r = await get('/owner/today');
+    assert.match(r.body, /1 batch past best-before still on the shelf/);
+    assert.match(r.body, /2 batches expiring within 3 days/);
+
+    // Mark down: an offer until the end of the best-before day; never below cost.
+    const yogBatch = (await pool.query(`SELECT id::text FROM stock_movements WHERE client_id = 'bb-1'`)).rows[0].id;
+    r = await post(`/owner/expiry/${yogBatch}/markdown`, { price: '2.00' });
+    assert.equal(r.statusCode, 303, r.body);
+    assert.match(decodeURIComponent(String(r.headers.location)), /raised to cost/);
+    const offer = (await pool.query(`SELECT price_cents::int AS p, label, to_char(ends_at AT TIME ZONE 'Australia/Sydney', 'YYYY-MM-DD HH24:MI') AS ends FROM offers WHERE product_id = 'p-yog'`)).rows[0];
+    assert.equal(offer.p, 330, 'raised to cost incl GST');
+    assert.equal(offer.ends, `${await day(2)} 00:00`);
+    r = await app.inject({ url: '/v1/offers', headers: h });
+    assert.ok(r.json().offers.some((o: { productId: string }) => o.productId === 'p-yog'), 'tills get the markdown');
+    r = await get('/owner/today');
+    assert.doesNotMatch(r.body, /expiring within/, 'marked down, so nothing left to do');
+
+    // Thrown out: off stock and the batch stops showing; the newer one keeps its 10.
+    r = await post(`/owner/expiry/${yogBatch}/out`, { quantity: '9' });
+    assert.equal(r.statusCode, 200, 'more than is left is refused');
+    r = await post(`/owner/expiry/${yogBatch}/out`, { quantity: '2' });
+    assert.equal(r.statusCode, 303, r.body);
+    const onHand = async (id: string) => Number((await pool.query(`SELECT sum(quantity) AS n FROM stock_movements WHERE product_id = $1`, [id])).rows[0].n);
+    assert.equal(await onHand('p-yog'), 13);
+    r = await get('/owner/expiry');
+    assert.equal(rowOf(r.body, 'Greek Yoghurt').length, 1);
+    const milkBatch = (await pool.query(`SELECT id::text FROM stock_movements WHERE client_id = 'bb-4'`)).rows[0].id;
+    r = await post(`/owner/expiry/${milkBatch}/gone`, {});
+    assert.equal(r.statusCode, 303);
+    assert.equal(await onHand('p-milk2'), 5, 'None left changes no stock');
+    r = await get('/owner/today');
+    assert.doesNotMatch(r.body, /past best-before/);
+    r = await post('/owner/expiry/settings', { warnDays: '0' });
+    assert.equal(r.statusCode, 303);
+
+    // Another store cannot touch these batches.
+    r = await app.inject({ method: 'POST', url: '/owner/login', headers: ct, payload: enc({ email: 'other@test.example', password: 'another pass 2' }) });
+    const otherCookie = String(r.headers['set-cookie']).split(';')[0]!;
+    r = await app.inject({ method: 'POST', url: `/owner/expiry/${milkBatch}/out`, headers: { ...ct, cookie: otherCookie }, payload: enc({ quantity: '1' }) });
+    assert.equal(r.statusCode, 303);
+    assert.equal(await onHand('p-milk2'), 5);
+
+    // Owner receives with a date; a delivery on a supplier order can carry dates too.
+    r = await post('/owner/stock/item', { id: 'p-milk2', action: 'receive', quantity: '4', expires: await day(5) });
+    assert.equal(r.statusCode, 303);
+    assert.equal((await pool.query(`SELECT to_char(expires_on, 'YYYY-MM-DD') AS d FROM stock_movements WHERE product_id = 'p-milk2' ORDER BY id DESC LIMIT 1`)).rows[0].d, await day(5));
+
+    // Auto orders: a supplier that takes orders today.
+    r = await post('/owner/suppliers', { name: 'Dairy Co', email: 'orders@dairy.example' });
+    const dairy = (await pool.query(`SELECT id FROM suppliers WHERE name = 'Dairy Co'`)).rows[0].id;
+    const eight = (await pool.query<{ t: Date; dow: number }>(
+      `SELECT (date_trunc('day', now() AT TIME ZONE 'Australia/Sydney') + interval '8 hours') AT TIME ZONE 'Australia/Sydney' AS t,
+              extract(isodow FROM now() AT TIME ZONE 'Australia/Sydney')::int AS dow`)).rows[0]!;
+    r = await post(`/owner/suppliers/${dairy}`, { name: 'Dairy Co', email: 'orders@dairy.example', [`day${eight.dow}`]: '1' });
+    assert.equal(r.statusCode, 303, r.body);
+    r = await get('/owner/orders');
+    assert.match(r.body, /Dairy Co/);
+    await pool.query(`UPDATE products SET supplier_id = $1 WHERE id = 'p-cheese'`, [dairy]);
+    // 30 in, 28 sold over four weeks (1 a day): 2 left.
+    await pool.query(`INSERT INTO stock_movements (store_id, product_id, quantity, reason) VALUES ('store-test', 'p-cheese', 30, 'receive')`);
+    await pool.query(
+      `INSERT INTO stock_movements (store_id, product_id, quantity, reason, created_at)
+       SELECT 'store-test', 'p-cheese', -1, 'sale', now() - make_interval(days => g) FROM generate_series(1, 28) g`,
+    );
+    const early = new Date(eight.t.getTime() - 4 * 3600_000);
+    assert.deepEqual(await draftDueOrders(pool, early), [], 'not before 5 am shop time');
+    const made = await draftDueOrders(pool, eight.t);
+    assert.equal(made.length, 1);
+    const alert = (await pool.query(`SELECT low_stock_default AS d FROM stores WHERE id = 'store-test'`)).rows[0].d;
+    // Next order day is a week away, plus 2 days delivery, plus 3 spare: 12 days at 1 a day, plus the alert level, less the 2 left.
+    const want = Math.max(12 + alert, 2 * alert, 1) - 2;
+    const lines = (await pool.query(`SELECT id, product_id, quantity FROM purchase_order_lines WHERE order_id = $1`, [made[0]])).rows;
+    assert.deepEqual(lines.map((l) => [l.product_id, l.quantity]), [['p-cheese', want]]);
+    assert.deepEqual(await draftDueOrders(pool, eight.t), [], 'one draft per supplier');
+
+    r = await get('/owner/today');
+    assert.match(r.body, /Order for Dairy Co is ready to check and send \(1 product\)/);
+    r = await get(`/owner/orders/${made[0]}`);
+    assert.match(r.body, /QuickPOS drafted this on the order day/);
+    assert.match(r.body, new RegExp(`name="q_${lines[0].id}"`));
+    r = await post(`/owner/orders/${made[0]}/quantities`, { [`q_${lines[0].id}`]: '7' });
+    assert.equal(r.statusCode, 303);
+    const sent = mailer.sent.length;
+    r = await post(`/owner/orders/${made[0]}/email`, { [`q_${lines[0].id}`]: '8' });
+    assert.equal(r.statusCode, 303, r.body);
+    assert.equal(mailer.sent.length, sent + 1);
+    assert.match(mailer.sent.at(-1)!.text, /8 x Tasty Cheese 500g/, 'quantities typed with Send are used');
+    assert.equal((await pool.query(`SELECT status FROM purchase_orders WHERE id = $1`, [made[0]])).rows[0].status, 'ordered');
+    r = await get('/owner/today');
+    assert.doesNotMatch(r.body, /Order for Dairy Co/);
+    // Already ordered today: no second draft, and what is on order counts next time.
+    assert.deepEqual(await draftDueOrders(pool, eight.t), []);
+
+    // Receiving that order at the till with a best-before date makes a batch.
+    r = await app.inject({ url: '/v1/orders/open', headers: h });
+    const open = r.json().orders.find((o: { id: unknown }) => String(o.id) === made[0]);
+    r = await app.inject({
+      method: 'POST', url: `/v1/orders/${made[0]}/receive`, headers: h,
+      payload: { lines: [{ lineId: open.lines[0].lineId, quantity: 8, expiresOn: await day(20) }], staffName: 'Sam' },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal((await pool.query(`SELECT to_char(expires_on, 'YYYY-MM-DD') AS d FROM stock_movements WHERE ref_id = $1`, [made[0]])).rows[0].d, await day(20));
   });
 });

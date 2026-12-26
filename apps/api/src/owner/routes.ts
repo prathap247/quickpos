@@ -16,6 +16,7 @@ import { stockRoutes } from './stock.js';
 import { todayRoutes } from './today.js';
 import { extraRoutes } from './extras.js';
 import { askRoutes } from './ask.js';
+import { expiryRoutes } from './expiry.js';
 import type { Mailer } from '../alerts/email.js';
 import type { AskModel } from './ask.js';
 
@@ -208,6 +209,7 @@ export const ownerRoutes =
     app.register(stockRoutes(pool, mail));
     app.register(todayRoutes(pool));
     app.register(extraRoutes(pool));
+    app.register(expiryRoutes(pool));
     app.register(askRoutes(pool, { ask: mail.ask }));
 
     app.post('/owner/devices/:id/block', async (req, reply) => {

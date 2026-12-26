@@ -6,6 +6,8 @@ import { esc, fidField, formId, money, notice, parseMoney, plain } from './html.
 import { guard, shell } from './backoffice.js';
 import { isEmail, type Mailer } from '../alerts/email.js';
 import { inTransaction } from '../db/pool.js';
+import { parseExpiry } from './expiry.js';
+import { orderDaysText, WEEKDAYS } from '../alerts/auto-orders.js';
 import type { Owner } from './routes.js';
 
 type Form = Record<string, string | undefined>;
@@ -26,7 +28,7 @@ export async function receiveOrder(
   client: pg.PoolClient,
   storeId: string,
   orderId: string,
-  received: (line: { id: string; product_id: string; quantity: number; unit_cost_cents: number }) => { qty: number; cost: number },
+  received: (line: { id: string; product_id: string; quantity: number; unit_cost_cents: number }) => { qty: number; cost: number; expiresOn?: string | null },
   staffName: string,
 ): Promise<boolean> {
   const h = await client.query<{ number: number }>(
@@ -38,13 +40,13 @@ export async function receiveOrder(
     `SELECT id, product_id, quantity, unit_cost_cents FROM purchase_order_lines WHERE order_id = $1`, [orderId],
   )).rows;
   for (const l of lines) {
-    const { qty: q, cost: c } = received({ ...l, unit_cost_cents: Number(l.unit_cost_cents) });
+    const { qty: q, cost: c, expiresOn } = received({ ...l, unit_cost_cents: Number(l.unit_cost_cents) });
     await client.query(`UPDATE purchase_order_lines SET received_qty = $2, unit_cost_cents = $3 WHERE id = $1`, [l.id, q, c]);
     if (q > 0) {
       await client.query(
-        `INSERT INTO stock_movements (store_id, product_id, quantity, reason, ref_id, client_id, note, staff_name, unit_cost_cents)
-         VALUES ($1, $2, $3, 'receive', $4, $5, $6, $7, $8)`,
-        [storeId, l.product_id, q, orderId, `po-${orderId}-${l.id}`, `PO ${h.rows[0].number}`, staffName, c],
+        `INSERT INTO stock_movements (store_id, product_id, quantity, reason, ref_id, client_id, note, staff_name, unit_cost_cents, expires_on)
+         VALUES ($1, $2, $3, 'receive', $4, $5, $6, $7, $8, $9)`,
+        [storeId, l.product_id, q, orderId, `po-${orderId}-${l.id}`, `PO ${h.rows[0].number}`, staffName, c, expiresOn ?? null],
       );
       await client.query(`UPDATE products SET cost_cents = $3, updated_at = clock_timestamp() WHERE id = $1 AND store_id = $2 AND cost_cents <> $3`, [
         l.product_id, storeId, c,
@@ -77,7 +79,7 @@ export const orderRoutes =
   async (app) => {
     async function listPage(o: Owner, saved?: string, error?: string) {
       const [suppliers, orders] = await Promise.all([
-        pool.query<{ id: string; name: string; contact: string | null; phone: string | null; email: string | null; products: string }>(
+        pool.query<{ id: string; name: string; contact: string | null; phone: string | null; email: string | null; products: string; order_days: number[] }>(
           `SELECT s.*, (SELECT count(*) FROM products p WHERE p.supplier_id = s.id AND p.active) AS products
              FROM suppliers s WHERE s.store_id = $1 ORDER BY s.name`,
           [o.storeId],
@@ -106,8 +108,11 @@ export const orderRoutes =
             ${orders.rows.map((r) => `<tr><td><a href="/owner/orders/${encodeURIComponent(r.id)}">PO ${esc(r.number)}</a></td><td>${esc(r.supplier)}</td><td>${esc(r.created)}</td><td>${esc(STATUS[r.status])}</td><td class="n">${esc(r.lines)}</td><td class="n">${money(r.total)}</td></tr>`).join('')}</table></div>` : '<p class="mute">No orders yet.</p>'}
         </section>
         <section class="card"><h2>Suppliers</h2>
-          ${suppliers.rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Contact</th><th class="n">Products</th></tr>
-            ${suppliers.rows.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc([s.contact, s.phone, s.email].filter(Boolean).join(' · '))}</td><td class="n">${esc(s.products)}</td></tr>`).join('')}</table></div>` : ''}
+          ${suppliers.rows.length ? `<div class="scroll"><table><tr><th>Name</th><th>Contact</th><th>Order days</th><th class="n">Products</th><th></th></tr>
+            ${suppliers.rows.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc([s.contact, s.phone, s.email].filter(Boolean).join(' · '))}</td>
+              <td>${s.order_days.length ? esc(orderDaysText(s.order_days)) : '<span class="mute">Not set</span>'}</td><td class="n">${esc(s.products)}</td>
+              <td><a href="/owner/suppliers/${encodeURIComponent(s.id)}">Change</a></td></tr>`).join('')}</table></div>
+            <p class="mute small">With order days set, QuickPOS drafts that supplier's order early on each order day from what will run out before the next delivery. You check it and tap Send.</p>` : ''}
           <form method="post" action="/owner/suppliers" style="margin-top:12px">${fidField()}<div class="fields">
             <label>Supplier name<input name="name" required maxlength="100"></label>
             <label>Contact person<input name="contact" maxlength="100"></label>
@@ -191,7 +196,7 @@ export const orderRoutes =
 
     async function orderPage(o: Owner, id: string, saved?: string, error?: string) {
       const h = (
-        await pool.query<{ id: string; number: number; status: string; supplier: string; contact: string | null; phone: string | null; email: string | null; created: string; ordered: string | null; received: string | null; note: string | null; emailed: string | null; emailed_to: string | null }>(
+        await pool.query<{ id: string; number: number; status: string; supplier: string; contact: string | null; phone: string | null; email: string | null; created: string; ordered: string | null; received: string | null; note: string | null; emailed: string | null; emailed_to: string | null; auto: boolean }>(
           `SELECT o.*, s.name AS supplier, s.contact, s.phone, s.email,
                   to_char(o.created_at AT TIME ZONE $3, 'DD Mon YYYY') AS created,
                   to_char(o.ordered_at AT TIME ZONE $3, 'DD Mon YYYY') AS ordered,
@@ -219,9 +224,10 @@ export const orderRoutes =
       const lineRows = lines
         .map(
           (l) => `<tr><td>${esc(l.name)}<div class="mute small" style="margin:0">${esc(l.barcode ?? '')} · on hand ${esc(l.on_hand)}</div></td>
-          <td class="n">${esc(l.quantity)}</td><td class="n">${money(l.unit_cost_cents)}</td><td class="n">${money(l.quantity * Number(l.unit_cost_cents))}</td>
+          <td class="n">${draft ? `<input form="draft" name="q_${esc(l.id)}" type="number" min="0" max="100000" value="${esc(l.quantity)}" style="width:80px" aria-label="Quantity">` : esc(l.quantity)}</td><td class="n">${money(l.unit_cost_cents)}</td><td class="n">${money(l.quantity * Number(l.unit_cost_cents))}</td>
           <td class="n">${receiving ? `<input form="receive" name="q_${esc(l.id)}" type="number" min="0" max="100000" value="${esc(l.quantity)}" style="width:80px" aria-label="Received">
-              <input form="receive" name="c_${esc(l.id)}" inputmode="decimal" value="${esc(plain(l.unit_cost_cents))}" style="width:90px" aria-label="Cost">` : esc(l.received_qty ?? '')}</td>
+              <input form="receive" name="c_${esc(l.id)}" inputmode="decimal" value="${esc(plain(l.unit_cost_cents))}" style="width:90px" aria-label="Cost">
+              <input form="receive" name="e_${esc(l.id)}" type="date" style="width:150px" aria-label="Best before" title="Best before (optional)">` : esc(l.received_qty ?? '')}</td>
           <td>${draft ? act(`lines/${encodeURIComponent(l.id)}/remove`, 'Remove', 'danger') : ''}</td></tr>`,
         )
         .join('');
@@ -234,12 +240,15 @@ export const orderRoutes =
           <p><b>${esc(h.supplier)}</b> <span class="mute">${esc([h.contact, h.phone, h.email].filter(Boolean).join(' · '))}</span><br>
           <span class="mute">Created ${esc(h.created)}${h.ordered ? ` · ordered ${esc(h.ordered)}` : ''}${h.emailed ? ` · emailed to ${esc(h.emailed_to)} ${esc(h.emailed)}` : ''}${h.received ? ` · received ${esc(h.received)}` : ''}</span></p>
           ${receiving ? '<p class="mute">When the delivery arrives, receive it here or on a till: Stock, Receive order, then scan each item.</p>' : ''}
+          ${draft && h.auto ? '<p class="notice" style="margin-top:0">QuickPOS drafted this on the order day from what will run out before the next delivery. Change any quantity (0 removes it), then send.</p>' : ''}
           ${draft && !h.email ? '<p class="mute">Add the supplier\'s email to send orders straight from here.</p>' : ''}
-          ${lines.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">Qty</th><th class="n">Cost ex GST</th><th class="n">Line</th><th class="n">${receiving ? 'Received qty and cost' : 'Received'}</th><th></th></tr>${lineRows}
+          ${lines.length ? `<div class="scroll"><table><tr><th>Product</th><th class="n">Qty</th><th class="n">Cost ex GST</th><th class="n">Line</th><th class="n">${receiving ? 'Received qty, cost and best before' : 'Received'}</th><th></th></tr>${lineRows}
             <tr><td><b>Total</b></td><td></td><td></td><td class="n"><b>${money(total)}</b></td><td></td><td></td></tr></table></div>` : '<p class="mute">No products on this order yet.</p>'}
           <div class="actions">
-            ${draft && lines.length && h.email ? act('email', `Email to ${esc(h.email)} and mark ordered`) : ''}
-            ${draft && lines.length ? act('ordered', h.email ? 'Mark as ordered (no email)' : 'Mark as ordered') : ''}
+            ${draft && lines.length ? `<form id="draft" class="inline" method="post" action="/owner/orders/${encodeURIComponent(id)}/quantities">
+              ${h.email ? `<button type="submit" formaction="/owner/orders/${encodeURIComponent(id)}/email">Send to ${esc(h.email)}</button>` : ''}
+              <button type="submit" formaction="/owner/orders/${encodeURIComponent(id)}/ordered"${h.email ? ' class="ghost"' : ''}>${h.email ? 'Mark as ordered (no email)' : 'Mark as ordered'}</button>
+              <button class="ghost" type="submit">Save quantities</button></form>` : ''}
             ${receiving && h.email ? act('email', 'Email it again', 'ghost') : ''}
             ${receiving ? `<form id="receive" class="inline" method="post" action="/owner/orders/${encodeURIComponent(id)}/receive"><button type="submit">Receive into stock</button></form>` : ''}
             ${draft || receiving ? act('cancel', 'Cancel order', 'danger') : ''}
@@ -300,10 +309,79 @@ export const orderRoutes =
       return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);
     });
 
+    /** Quantities typed on a draft (q_<line id>); 0 removes the line. */
+    async function applyQuantities(o: Owner, id: string, f: Form) {
+      if (!(await orderIn(o, id, ['draft']))) return;
+      for (const [k, v] of Object.entries(f)) {
+        const m = /^q_(\d{1,18})$/.exec(k);
+        if (!m) continue;
+        const q = z.coerce.number().int().min(0).max(100_000).safeParse(v);
+        if (!q.success) continue;
+        if (q.data === 0) await pool.query(`DELETE FROM purchase_order_lines WHERE id = $1 AND order_id = $2`, [m[1], id]);
+        else await pool.query(`UPDATE purchase_order_lines SET quantity = $3 WHERE id = $1 AND order_id = $2`, [m[1], id, q.data]);
+      }
+    }
+
+    app.post('/owner/orders/:id/quantities', async (req, reply) => {
+      const o = await guard(pool, req, reply, true);
+      if (!o) return;
+      const { id } = req.params as { id: string };
+      await applyQuantities(o, id, (req.body ?? {}) as Form);
+      return reply.redirect(`/owner/orders/${encodeURIComponent(id)}?saved=${encodeURIComponent('Quantities saved.')}`, 303);
+    });
+
+    async function supplierPage(o: Owner, id: string, error?: string) {
+      const s = (await pool.query<{ id: string; name: string; contact: string | null; phone: string | null; email: string | null; order_days: number[] }>(
+        `SELECT id, name, contact, phone, email, order_days FROM suppliers WHERE id = $1 AND store_id = $2`, [id, o.storeId])).rows[0];
+      if (!s) return undefined;
+      const days = WEEKDAYS.map((d, i) => `<label class="check"><input type="checkbox" name="day${i + 1}" value="1"${s.order_days.includes(i + 1) ? ' checked' : ''}> ${d}</label>`).join(' ');
+      return shell(o, 'orders', s.name, `${notice(error, true)}
+        <form class="card" method="post" action="/owner/suppliers/${encodeURIComponent(s.id)}"><h2>${esc(s.name)} <a class="small" href="/owner/orders">Orders</a></h2>
+          <div class="fields">
+            <label>Supplier name<input name="name" required maxlength="100" value="${esc(s.name)}"></label>
+            <label>Contact person<input name="contact" maxlength="100" value="${esc(s.contact ?? '')}"></label>
+            <label>Phone<input name="phone" type="tel" maxlength="30" value="${esc(s.phone ?? '')}"></label>
+            <label>Email (orders are sent here)<input name="email" type="email" maxlength="200" value="${esc(s.email ?? '')}"></label>
+          </div>
+          <h2 style="margin-top:18px">Order days</h2>
+          <div class="row">${days}</div>
+          <p class="mute">On each ticked day, early in the morning, QuickPOS drafts this supplier's order: products that will run out before the next order's delivery, enough to last until the one after, less anything already ordered. It shows under Needs your attention and in the morning email. Nothing is sent until you tap Send.</p>
+          <div class="actions"><button type="submit">Save</button></div>
+        </form>`);
+    }
+
+    app.get('/owner/suppliers/:id', async (req, reply) => {
+      const o = await guard(pool, req, reply);
+      if (!o) return;
+      return (await supplierPage(o, (req.params as { id: string }).id)) ?? reply.redirect('/owner/orders', 303);
+    });
+
+    app.post('/owner/suppliers/:id', async (req, reply) => {
+      const o = await guard(pool, req, reply, true);
+      if (!o) return;
+      const { id } = req.params as { id: string };
+      const f = (req.body ?? {}) as Form;
+      const name = (f.name ?? '').trim().slice(0, 100);
+      const email = (f.email ?? '').trim().slice(0, 200);
+      if (!name) return (await supplierPage(o, id, 'Enter the supplier name.')) ?? reply.redirect('/owner/orders', 303);
+      if (email && !isEmail(email)) return (await supplierPage(o, id, 'That email address does not look right.')) ?? reply.redirect('/owner/orders', 303);
+      const same = await pool.query(`SELECT 1 FROM suppliers WHERE store_id = $1 AND lower(trim(name)) = lower($2) AND id <> $3`, [o.storeId, name, id]);
+      if (same.rowCount) return (await supplierPage(o, id, `There is already a supplier called ${name}.`)) ?? reply.redirect('/owner/orders', 303);
+      const t = (v?: string) => (v ?? '').trim().slice(0, 200) || null;
+      const days = WEEKDAYS.map((_, i) => i + 1).filter((d) => f[`day${d}`] === '1');
+      await pool.query(
+        `UPDATE suppliers SET name = $3, contact = $4, phone = $5, email = $6, order_days = $7 WHERE id = $1 AND store_id = $2`,
+        [id, o.storeId, name, t(f.contact), t(f.phone), email || null, days],
+      );
+      const when = days.length ? ` Orders are drafted on ${orderDaysText(days)}.` : '';
+      return reply.redirect(`/owner/orders?saved=${encodeURIComponent(`Saved ${name}.${when}`)}`, 303);
+    });
+
     app.post('/owner/orders/:id/ordered', async (req, reply) => {
       const o = await guard(pool, req, reply, true);
       if (!o) return;
       const { id } = req.params as { id: string };
+      await applyQuantities(o, id, (req.body ?? {}) as Form);
       await pool.query(
         `UPDATE purchase_orders SET status = 'ordered', ordered_at = now() WHERE id = $1 AND store_id = $2 AND status = 'draft'
            AND EXISTS (SELECT 1 FROM purchase_order_lines WHERE order_id = $1)`,
@@ -317,6 +395,7 @@ export const orderRoutes =
       const o = await guard(pool, req, reply, true);
       if (!o) return;
       const { id } = req.params as { id: string };
+      await applyQuantities(o, id, (req.body ?? {}) as Form);
       const h = (await pool.query<{ number: number; status: string; supplier: string; email: string | null; note: string | null }>(
         `SELECT o.number, o.status, o.note, s.name AS supplier, s.email FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id
           WHERE o.id = $1 AND o.store_id = $2`, [id, o.storeId])).rows[0];
@@ -365,6 +444,7 @@ export const orderRoutes =
         receiveOrder(client, o.storeId, id, (l) => ({
           qty: z.coerce.number().int().min(0).max(100_000).catch(l.quantity).parse(f[`q_${l.id}`]),
           cost: parseMoney(f[`c_${l.id}`]) ?? l.unit_cost_cents,
+          expiresOn: parseExpiry(f[`e_${l.id}`]) ?? null,
         }), o.name),
       );
       if (!done) return reply.redirect(`/owner/orders/${encodeURIComponent(id)}`, 303);

@@ -22,6 +22,8 @@ export const StockMoveInput = z.object({
   note: z.string().max(200).nullish(),
   staffName: z.string().max(100).nullish(),
   unitCostCents: z.number().int().min(0).max(100_000_000).nullish(),
+  /** Best-before date of a delivery (YYYY-MM-DD): makes it a batch. */
+  expiresOn: z.iso.date().nullish(),
   createdAt: z.iso.datetime({ offset: true }),
 });
 export type StockMoveInput = z.infer<typeof StockMoveInput>;
@@ -59,11 +61,11 @@ export const stockRoutes =
         for (const m of moves) {
           const r = await client.query(
             `INSERT INTO stock_movements (store_id, product_id, quantity, reason, ref_id, client_id, note, staff_name,
-                                          unit_cost_cents, created_at)
-             VALUES ($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9)
+                                          unit_cost_cents, created_at, expires_on)
+             VALUES ($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9,$10)
              ON CONFLICT (store_id, client_id) WHERE client_id IS NOT NULL DO NOTHING`,
             [store, m.productId, m.quantity, m.reason, m.id, m.note ?? null, m.staffName ?? null,
-             m.unitCostCents ?? null, m.createdAt],
+             m.unitCostCents ?? null, m.createdAt, m.reason === 'receive' && m.quantity > 0 ? (m.expiresOn ?? null) : null],
           );
           (r.rowCount ? accepted : duplicates).push(m.id);
         }
