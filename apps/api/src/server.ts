@@ -17,7 +17,7 @@ const publicUrl =
 const app = buildApp({ pool, trustProxy: process.env.TRUST_PROXY === 'true', mailer, publicUrl, ask: askFromEnv() });
 const port = Number(process.env.PORT ?? 3000);
 await app.listen({ port, host: process.env.HOST ?? '0.0.0.0' });
-const stopAlerts = mailer ? startAlertScheduler(pool, mailer, app.log, publicUrl) : undefined;
+const stopAlerts = startAlertScheduler(pool, mailer, app.log, publicUrl);
 if (!mailer) app.log.info('low stock emails are off: set RESEND_API_KEY and ALERT_FROM_EMAIL to turn them on');
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {

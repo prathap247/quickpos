@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/money.dart';
+import '../domain/best_before.dart';
 import '../domain/product.dart';
 import '../domain/scale_barcode.dart';
 import '../domain/stock.dart';
@@ -148,6 +149,7 @@ class _StockScreenState extends State<StockScreen> {
           note: entry.note,
           staffName: (who == null || who.isEmpty) ? null : who,
           unitCostCents: unitCost,
+          expiresOn: entry.expiresOn,
           createdAt: s.clock(),
         ));
       } catch (e) {
@@ -333,12 +335,15 @@ class _StockScreenState extends State<StockScreen> {
 }
 
 class _Entry {
-  const _Entry(this.quantity, {this.note, this.unitCostCents});
+  const _Entry(this.quantity, {this.note, this.unitCostCents, this.expiresOn});
 
   /// Receive and adjust: the change. Count: the number counted.
   final int quantity;
   final String? note;
   final int? unitCostCents;
+
+  /// Receive: best-before date, YYYY-MM-DD.
+  final String? expiresOn;
 }
 
 class _EntryDialog extends StatefulWidget {
@@ -356,6 +361,7 @@ class _EntryDialog extends StatefulWidget {
 
 class _EntryDialogState extends State<_EntryDialog> {
   final _qty = TextEditingController();
+  final _expires = TextEditingController();
   late final _cost = TextEditingController(text: ((widget.pack ?? widget.product).costCents / 100).toStringAsFixed(2));
   bool get _kg => widget.product.soldByWeight;
 
@@ -374,7 +380,27 @@ class _EntryDialogState extends State<_EntryDialog> {
   void dispose() {
     _qty.dispose();
     _cost.dispose();
+    _expires.dispose();
     super.dispose();
+  }
+
+  String? _expiresHelp() {
+    if (_expires.text.trim().isEmpty) return null;
+    final d = parseBestBefore(_expires.text, DateTime.now());
+    return d == null ? null : bestBeforeText(d);
+  }
+
+  Future<void> _pickExpiry() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: parseBestBefore(_expires.text, now) ?? now.add(const Duration(days: 7)),
+      firstDate: now.subtract(const Duration(days: 60)),
+      lastDate: DateTime(now.year + 5, now.month, now.day),
+    );
+    if (picked != null && mounted) {
+      setState(() => _expires.text = '${picked.day}/${picked.month}/${picked.year}');
+    }
   }
 
   void _save() {
@@ -395,7 +421,15 @@ class _EntryDialogState extends State<_EntryDialog> {
           setState(() => _error = 'Enter the cost, like 2.50');
           return;
         }
-        Navigator.of(context).pop(_Entry(n, unitCostCents: cost));
+        DateTime? expires;
+        if (_expires.text.trim().isNotEmpty && !_kg) {
+          expires = parseBestBefore(_expires.text, DateTime.now());
+          if (expires == null) {
+            setState(() => _error = 'Enter the best-before date day first, like 12/1 or 12/01/27');
+            return;
+          }
+        }
+        Navigator.of(context).pop(_Entry(n, unitCostCents: cost, expiresOn: expires == null ? null : bestBeforeIso(expires)));
       case StockMode.adjust:
         // Found stock is added; everything else is taken away.
         Navigator.of(context).pop(_Entry(_note == 'Found' ? n : -n, note: _note));
@@ -457,6 +491,27 @@ class _EntryDialogState extends State<_EntryDialog> {
                   prefixText: '\$'),
               onSubmitted: (_) => _save(),
             ),
+            if (!_kg) ...[
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('entry-expires'),
+                controller: _expires,
+                keyboardType: TextInputType.datetime,
+                decoration: InputDecoration(
+                  labelText: 'Best before (optional)',
+                  hintText: 'Day first, like 12/1',
+                  helperText: _expiresHelp(),
+                  suffixIcon: IconButton(
+                    key: const Key('entry-expires-pick'),
+                    tooltip: 'Pick a date',
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    onPressed: _pickExpiry,
+                  ),
+                ),
+                onChanged: (_) => setState(() => _error = null),
+                onSubmitted: (_) => _save(),
+              ),
+            ],
           ],
           if (widget.mode == StockMode.count && counted != null) ...[
             const SizedBox(height: 8),

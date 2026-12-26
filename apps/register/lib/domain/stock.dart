@@ -33,6 +33,7 @@ class StockMove {
     this.note,
     this.staffName,
     this.unitCostCents,
+    this.expiresOn,
   }) : assert(quantity != 0);
 
   final String id;
@@ -51,6 +52,10 @@ class StockMove {
   /// Cost per unit on the delivery, when known.
   final int? unitCostCents;
 
+  /// Best-before date of a delivery (YYYY-MM-DD). Sent to the server, which
+  /// keeps each dated delivery as a batch; not kept on the till.
+  final String? expiresOn;
+
   /// Shape of POST /v1/sync/stock (apps/api/src/routes/stock.ts).
   Map<String, Object?> toSyncJson() => {
         'id': id,
@@ -60,6 +65,7 @@ class StockMove {
         'note': note,
         'staffName': staffName,
         'unitCostCents': unitCostCents,
+        if (expiresOn != null) 'expiresOn': expiresOn,
         'createdAt': createdAt.toUtc().toIso8601String(),
       };
 }

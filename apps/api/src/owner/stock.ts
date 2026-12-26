@@ -8,6 +8,7 @@ import { qtyText, SALES_DAYS, type StockLevel, stockLevels } from '../alerts/sto
 import { guard, shell } from './backoffice.js';
 import { esc, money, notice, parseMoney } from './html.js';
 import { csvCell } from './reports.js';
+import { parseExpiry } from './expiry.js';
 import type { Owner } from './routes.js';
 
 /**
@@ -41,6 +42,7 @@ const MSG: Record<string, [string, boolean?]> = {
   qty: ['Enter a quantity, like 12, or 1.250 for kg.', true],
   zero: ['Enter a change other than 0.', true],
   cost: ['Enter the cost like 2.40, or leave it blank.', true],
+  expires: ['Pick the best-before date from the calendar, or leave it blank.', true],
   saved: ['Email settings saved.'],
   emails: ['Enter up to 5 email addresses, separated by commas.', true],
   test: ['Test email sent. Check the inbox (and spam folder).'],
@@ -122,11 +124,12 @@ async function moveStock(
   reason: 'receive' | 'adjust' | 'stocktake',
   note: string | null,
   unitCostCents: number | null = null,
+  expiresOn: string | null = null,
 ) {
   await pool.query(
-    `INSERT INTO stock_movements (store_id, product_id, quantity, reason, client_id, note, staff_name, unit_cost_cents)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [o.storeId, productId, quantity, reason, `web-${randomUUID()}`, note, `${o.name} (owner page)`, unitCostCents],
+    `INSERT INTO stock_movements (store_id, product_id, quantity, reason, client_id, note, staff_name, unit_cost_cents, expires_on)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [o.storeId, productId, quantity, reason, `web-${randomUUID()}`, note, `${o.name} (owner page)`, unitCostCents, expiresOn],
   );
 }
 
@@ -232,6 +235,7 @@ export const stockRoutes =
             <a class="btn" href="/owner/products/edit">Add product</a>
             <a class="btn" href="/owner/stock.csv${filterQs(f)}">Download CSV</a>
             <a class="btn" href="/owner/orders">Purchase orders</a>
+            <a class="btn" href="/owner/expiry">Best-before dates</a>
           </div>
           <h2>${title} (${shown.length})${f.show !== 'all' ? ` <a class="mute small" href="/owner/stock${filterQs(f, { show: 'all' })}">Show all</a>` : ''}</h2>
           ${
@@ -350,6 +354,7 @@ export const stockRoutes =
           <form method="post" action="/owner/stock/item" class="fields">${hidden}<input type="hidden" name="action" value="receive">
             <label>Quantity received (${unit})<input name="quantity" type="number" min="0"${step} required></label>
             <label>Cost each, ex GST (optional)<input name="cost" type="text" inputmode="decimal" placeholder="${esc((r.costCents / 100).toFixed(2))}"></label>
+            <label>Best before (optional)<input name="expires" type="date"></label>
             <label>Note (optional)<input name="note" type="text" maxlength="200" placeholder="Invoice number"></label>
             <div class="actions" style="align-self:end;margin:0"><button type="submit">Add to stock</button></div>
           </form>
@@ -425,7 +430,10 @@ export const stockRoutes =
           const costText = str(f.cost, 20);
           const cost = costText ? parseMoney(costText) : undefined;
           if (costText && cost === undefined) return back('cost');
-          await moveStock(pool, o, p.id, q, 'receive', note, cost ?? null);
+          const expiresText = str(f.expires, 20);
+          const expires = expiresText ? parseExpiry(expiresText) : undefined;
+          if (expiresText && !expires) return back('expires');
+          await moveStock(pool, o, p.id, q, 'receive', note, cost ?? null, p.kg ? null : (expires ?? null));
           if (cost !== undefined && cost !== Number(p.cost_cents)) {
             await pool.query(
               `UPDATE products SET previous_cost_cents = cost_cents, cost_changed_at = clock_timestamp(), cost_cents = $3, updated_at = clock_timestamp()

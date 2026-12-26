@@ -484,12 +484,13 @@ class SyncService {
   }
 
   /// Books a delivery in on the server, then refreshes stock levels.
-  Future<void> receiveOrder(String orderId, Map<String, int> received, {String? staffName}) async {
+  Future<void> receiveOrder(String orderId, Map<String, int> received,
+      {String? staffName, Map<String, String> expires = const {}}) async {
     final c = await config();
     if (c == null) throw ApiException('This till is not connected.');
     final client = _clientFor(c.url, c.deviceKey);
     try {
-      await client.receiveOrder(orderId, received, staffName: staffName);
+      await client.receiveOrder(orderId, received, staffName: staffName, expires: expires);
     } finally {
       client.close();
     }
